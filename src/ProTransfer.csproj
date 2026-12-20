@@ -14,4 +14,7 @@
     <!-- Designer-only analyser; the windows here are built in code. -->
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
   </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="../lib/*.dll" />
+  </ItemGroup>
 </Project>

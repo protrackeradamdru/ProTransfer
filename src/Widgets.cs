@@ -86,8 +86,6 @@ sealed class TotalsBar : Control
     }
 }
 
-enum LogKind { Reply, Command, Finished, Problem }
-
 /// <summary>The log, bottom right.</summary>
 sealed class LogBox : RichTextBox
 {

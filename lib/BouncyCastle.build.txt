@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework><RootNamespace>Org.BouncyCastle</RootNamespace><AssemblyName>BouncyCastle.Cryptography</AssemblyName>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion><FileVersion>2.7.0.0</FileVersion><Version>2.7.0</Version>
+    <EnableDefaultItems>false</EnableDefaultItems><GenerateDocumentationFile>false</GenerateDocumentationFile><DebugType>none</DebugType><NoWarn>$(NoWarn);1591</NoWarn><RunAnalyzers>false</RunAnalyzers>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../bc-csharp/crypto/src/**/*.cs" Exclude="../bc-csharp/crypto/src/bin/**;../bc-csharp/crypto/src/obj/**;../bc-csharp/crypto/src/AssemblyInfo.cs" />
+    <EmbeddedResource Include="../bc-csharp/crypto/src/**/*.properties;../bc-csharp/crypto/src/**/*.bin*" LinkBase="r" />
+  </ItemGroup>
+</Project>

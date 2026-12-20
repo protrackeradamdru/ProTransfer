@@ -1,7 +1,7 @@
 namespace ProTransfer;
 
 /// <summary>One row in a file panel.</summary>
-sealed record Entry(string Name, string FullPath, bool IsFolder, long Size, DateTime? Modified);
+sealed record Entry(string Name, string FullPath, bool IsFolder, long Size, DateTime? Modified, string Attributes = "");
 
 /// <summary>The contents of one folder, with the totals shown under the panel.</summary>
 sealed record Listing(string Path, List<Entry> Entries, long? FreeSpace)

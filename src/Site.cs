@@ -1,0 +1,41 @@
+namespace ProTransfer;
+
+enum ConnectionType { Ftp, FtpsExplicit, FtpsImplicit, Sftp }
+enum LoginType { Normal, Anonymous }
+enum TextEncoding { Automatic, Utf8, Western }
+enum DataMode { Automatic, Passive, Active }
+
+/// <summary>One saved server. The password is only ever held here in its encrypted form.</summary>
+sealed record Site
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public string Name { get; init; } = "New Site";
+    public ConnectionType Connection { get; init; }
+    public string Address { get; init; } = "";
+    public int Port { get; init; } = 21;
+    public LoginType Login { get; init; }
+    public string UserName { get; init; } = "";
+    public string EncryptedPassword { get; init; } = "";
+    public string RemotePath { get; init; } = "";
+    public string LocalPath { get; init; } = "";
+    /// <summary>Server clock difference in minutes. Null means work it out.</summary>
+    public int? TimeOffset { get; init; }
+    public string Notes { get; init; } = "";
+    public bool KeepAlive { get; init; } = true;
+    public TextEncoding Encoding { get; init; }
+    public int RetryDelay { get; init; } = 3;
+    public int RetryCount { get; init; } = 3;
+    public string CommandsAfterLogin { get; init; } = "";
+    public int Threads { get; init; } = 1;
+    public DataMode DataMode { get; init; }
+    public bool UseSiteIpForPassive { get; init; } = true;
+    /// <summary>Fingerprint of a certificate the person chose to trust for this site.</summary>
+    public string TrustedCertificate { get; init; } = "";
+
+    public static int UsualPort(ConnectionType type) => type switch
+    {
+        ConnectionType.FtpsImplicit => 990,
+        ConnectionType.Sftp => 22,
+        _ => 21,
+    };
+}
