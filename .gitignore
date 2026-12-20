@@ -1,0 +1,10 @@
+App/
+bin/
+obj/
+build-log.txt
+*.user
+
+# Never goes to GitHub: sites, server addresses, passwords
+sites*
+*.secret
+*.log

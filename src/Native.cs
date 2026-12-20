@@ -1,0 +1,77 @@
+using System.Runtime.InteropServices;
+
+namespace ProTransfer;
+
+/// <summary>The few direct Windows calls that the .NET controls do not cover.</summary>
+static class Native
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ShFileInfo
+    {
+        public IntPtr Icon;
+        public int IconIndex;
+        public uint Attributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string DisplayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string TypeName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct HeaderItem
+    {
+        public uint Mask;
+        public int Width;
+        public IntPtr Text;
+        public IntPtr Bitmap;
+        public int TextMax;
+        public int Format;
+        public IntPtr Param;
+        public int Image;
+        public int Order;
+        public uint Type;
+        public IntPtr Filter;
+        public uint State;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SHGetFileInfoW(string path, uint attributes, ref ShFileInfo info, int size, uint flags);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr window, int message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    static extern IntPtr SendHeaderMessage(IntPtr window, int message, IntPtr w, ref HeaderItem item);
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+    static extern int SetWindowTheme(IntPtr window, string app, string? ids);
+
+    public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, "Explorer", null);
+
+    /// <summary>The icon Windows uses for a kind of file. Does not open the file.</summary>
+    public static Bitmap? FileIcon(string nameOrExtension, bool folder)
+    {
+        const uint icon = 0x100, small = 0x1, byAttributes = 0x10;
+        var info = new ShFileInfo();
+        SHGetFileInfoW(nameOrExtension, folder ? 0x10u : 0x80u, ref info, Marshal.SizeOf<ShFileInfo>(), icon | small | byAttributes);
+        if (info.Icon == IntPtr.Zero) return null;
+        try
+        {
+            using var wrapped = Icon.FromHandle(info.Icon);
+            return wrapped.ToBitmap();
+        }
+        finally { DestroyIcon(info.Icon); }
+    }
+
+    /// <summary>Shows the small arrow on the column the list is sorted by.</summary>
+    public static void ShowSortArrow(ListView list, int column, bool descending)
+    {
+        const int getHeader = 0x101F, getItem = 0x120B, setItem = 0x120C;
+        const int up = 0x400, down = 0x200;
+        const uint format = 0x4;
+        var header = SendMessageW(list.Handle, getHeader, IntPtr.Zero, IntPtr.Zero);
+        for (var i = 0; i < list.Columns.Count; i++)
+        {
+            var item = new HeaderItem { Mask = format };
+            SendHeaderMessage(header, getItem, i, ref item);
+            item.Format &= ~(up | down);
+            if (i == column) item.Format |= descending ? down : up;
+            SendHeaderMessage(header, setItem, i, ref item);
+        }
+    }
+}
