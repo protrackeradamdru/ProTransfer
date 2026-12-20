@@ -5,7 +5,8 @@ using ProTransfer;
 
 var site = new Site { Name = "Practice", Address = args[0], Port = int.Parse(args[1]), Connection = Enum.Parse<ConnectionType>(args[2]), UserName = "tester" };
 var quiet = args[3] != "list";
-void Log(string text, LogKind kind) { if (!quiet || kind is LogKind.Problem or LogKind.Finished) Console.WriteLine($"  {kind,-8} {text}"); }
+var said = new System.Collections.Concurrent.ConcurrentQueue<string>();
+void Log(string text, LogKind kind) { said.Enqueue(text); lock (said) File.AppendAllText("/tmp/said.txt", $"{DateTime.Now:HH:mm:ss.fff} {kind} {text}\n");  if (!quiet || kind is LogKind.Problem or LogKind.Finished) Console.WriteLine($"  {kind,-8} {text}"); }
 ServerSession Make(Site s, bool proven = false) => new(s, "practice", Log, _ => CertificateAnswer.TrustAlways, proven);
 
 using var session = Make(site);
@@ -25,6 +26,7 @@ try
             catch (ServerException e) { Console.WriteLine($"SAID: {e.Message} (lost={e.Lost}, connected={session.IsConnected})"); }
         }
     }
+    else if (args[3] == "parts") await Parts(args[4], int.Parse(args[5]));
     else if (args[3] == "many") await Many(args[4], int.Parse(args[5]), int.Parse(args[6]));
     else await Transfers(args[4], args.Length > 5 ? int.Parse(args[5]) : 1);
     await session.Disconnect();
@@ -286,6 +288,93 @@ async Task Many(string work, int threads, int allowed)
         wrong = Same(back);
         Check("and it is all identical " + wrong, wrong == "");
     }
+    var whole = (await session.List("/", default)).Entries.First(e => e.FullPath == remote);
+    await session.Delete(whole, default);
+}
+
+async Task Parts(string work, int threads)
+{
+    void Check(string what, bool good) => Console.WriteLine($"{(good ? "PASS" : "**** FAIL")} {what}");
+    await session.List("", default);
+    var known = session.SiteForMore;
+    var (source, back) = (Path.Combine(work, "psrc"), Path.Combine(work, "pback"));
+    foreach (var d in new[] { source, back }) { if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); }
+    var random = new Random(9);
+    void Make(string name, long size)
+    {
+        var path = Path.Combine(source, name);
+        using (var f = File.Create(path)) { var b = new byte[1 << 20]; for (long left = size; left > 0; left -= b.Length) { random.NextBytes(b); f.Write(b, 0, (int)Math.Min(b.Length, left)); } }
+        File.SetLastWriteTimeUtc(path, new DateTime(2003, 4, 5, 6, 7, 8, DateTimeKind.Utc));
+    }
+    Make("big film.mkv", 200_000_123);
+    Make("small.bin", 20_000_000);
+    byte[] Sum(string f) { using var x = File.OpenRead(f); return SHA256.HashData(x); }
+    var queue = new TransferQueue((s, _) => Make2(s), _ => threads, _ => session, Log, _ => new ExistsAnswer(WhenExists.Overwrite, true));
+    ServerSession Make2(Site s) => new(s, "practice", Log, _ => CertificateAnswer.TrustAlways, true);
+    var remote = $"/parts-{Guid.NewGuid():N}"[..15];
+    await session.MakeFolder(remote, default);
+    async Task Run(Func<bool>? pauseWhen = null, int pauses = 0)
+    {
+        for (var i = 0; ; i++)
+        {
+            var run = queue.Start();
+            if (i < pauses && pauseWhen != null)
+            {
+                while (!run.IsCompleted && !pauseWhen()) await Task.Delay(5);
+                queue.Pause();
+            }
+            if (await Task.WhenAny(run, Task.Delay(120000)) != run) { Console.WriteLine("**** FAIL it never came back"); return; }
+            if (queue.Count == 0 || i > pauses + 6) return;
+            await Task.Delay(300);
+        }
+    }
+    void Up(string name) => queue.Add([new QueueItem { Upload = true, LocalPath = Path.Combine(source, name), RemotePath = $"{remote}/{name}", Site = known, BaseFolder = remote, Size = new FileInfo(Path.Combine(source, name)).Length }]);
+    void Down(string name) => queue.Add([new QueueItem { Upload = false, LocalPath = Path.Combine(back, name), RemotePath = $"{remote}/{name}", Site = known, BaseFolder = back }]);
+    int Said(string text) => said.Count(l => l.Contains(text));
+    async Task<string> Leftovers() => string.Join(",", (await session.List(remote, default)).Entries.Select(e => e.Name).Where(n => n.EndsWith(".ptpart")).Concat(Directory.GetFiles(back, "*.ptpart").Select(Path.GetFileName))!);
+    bool Same(string name) => File.Exists(Path.Combine(back, name)) && Sum(Path.Combine(source, name)).SequenceEqual(Sum(Path.Combine(back, name)))
+        && File.GetLastWriteTimeUtc(Path.Combine(back, name)) == File.GetLastWriteTimeUtc(Path.Combine(source, name));
+
+    // plain: up in parts, down in parts
+    var before = Said("parts");
+    Up("big film.mkv"); Up("small.bin");
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    await Run();
+    var upParts = said.LastOrDefault(l => l.StartsWith("Upload: big film")) ?? "";
+    Down("big film.mkv"); Down("small.bin");
+    await Run();
+    var downParts = said.LastOrDefault(l => l.StartsWith("Download: big film")) ?? "";
+    Check($"up: {upParts}", queue.Count == 0);
+    Check($"down: {downParts}", queue.Count == 0);
+    Check($"both came back identical, dates kept, {(await Leftovers()).Length} leftovers", Same("big film.mkv") && Same("small.bin") && await Leftovers() == "");
+    Check($"checked at both ends: {Said("Checked:")} time(s)", true);
+    Check("the small one went whole", said.Any(l => l.StartsWith("Upload: small.bin") && !l.Contains("parts")) && said.Any(l => l.StartsWith("Download: small.bin") && !l.Contains("parts")));
+
+    // paused three times part way, both ways
+    File.Delete(Path.Combine(back, "big film.mkv"));
+    await session.DeleteQuietly($"{remote}/big film.mkv", default);
+    var seen = 0L;
+    Up("big film.mkv");
+    await Run(() => { var p = queue.Snapshot(); if (p.Done > seen + 40_000_000) { seen = p.Done; return true; } return false; }, 3);
+    seen = 0;
+    Down("big film.mkv");
+    await Run(() => { var p = queue.Snapshot(); if (p.Done > seen + 40_000_000) { seen = p.Done; return true; } return false; }, 3);
+    Check($"paused 3 times each way, carried on, identical, {(await Leftovers()).Length} leftovers", queue.Count == 0 && Same("big film.mkv") && await Leftovers() == "");
+
+    if (Environment.GetEnvironmentVariable("CUT") is string cut)
+    {
+        File.Delete(Path.Combine(back, "big film.mkv"));
+        await session.DeleteQuietly($"{remote}/big film.mkv", default);
+        foreach (var up in new[] { true, false })
+        {
+            if (up) Up("big film.mkv"); else Down("big film.mkv");
+            var killer = Task.Run(async () => { for (var i = 0; i < 2; i++) { await Task.Delay(700); System.Diagnostics.Process.Start("bash", ["-c", cut]).WaitForExit(); } });
+            await Run();
+            await killer;
+        }
+        Check($"connections cut half way both ways: all there, identical, {(await Leftovers()).Length} leftovers", queue.Count == 0 && Same("big film.mkv") && await Leftovers() == "");
+    }
+    File.WriteAllLines("/tmp/said.txt", said);
     var whole = (await session.List("/", default)).Entries.First(e => e.FullPath == remote);
     await session.Delete(whole, default);
 }

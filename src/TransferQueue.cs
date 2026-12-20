@@ -27,6 +27,14 @@ sealed class QueueItem
     /// <summary>Why it failed, when it did.</summary>
     public string Problem { get; set; } = "";
 
+    /// <summary>When it goes in parts over several connections at once: the parts, and the date to give it at the end.</summary>
+    public List<Part>? Parts;
+    public DateTime? KeepDate;
+    /// <summary>A part failed, so no more are started, and the file fails once the others have stopped.</summary>
+    public bool Failing;
+    /// <summary>Parts are gathered under this name, so a file that is not finished can never pass for a whole one.</summary>
+    public string TempPath => (Upload ? RemotePath : LocalPath) + ".ptpart";
+
     public string Target => Upload ? RemotePath : LocalPath;
     public string Remark => State == ItemState.Failed ? Problem : Upload ? $"Upload to {Site.Name}" : $"Download from {Site.Name}";
     public string Source => Upload ? LocalPath : RemotePath;
@@ -45,7 +53,7 @@ sealed record ExistsAnswer(WhenExists? Choice, bool ForAll);
 readonly record struct Progress(bool Running, string Doing, long Done, long Size, double Speed, TimeSpan Elapsed, TimeSpan? Remaining, TimeSpan? Queue);
 
 /// <summary>Works through the queue, with as many files at once as the site is set to. No window code here, so it can be tested on its own.</summary>
-sealed class TransferQueue
+sealed partial class TransferQueue
 {
     /// <summary>Counted as extra for every file, because starting each one takes time however small it is.</summary>
     const long PerFile = 100_000;
@@ -137,7 +145,7 @@ sealed class TransferQueue
         lock (items)
         {
             if (running != null) return Task.CompletedTask;
-            foreach (var item in items) item.State = ItemState.Waiting;
+            foreach (var item in items) (item.State, item.Failing) = (ItemState.Waiting, false);
             if (items.Count == 0) return Task.CompletedTask;
             weightDone = sizeDone = 0;
             weightLeft = items.Sum(Weight);
@@ -176,6 +184,10 @@ sealed class TransferQueue
         public readonly SemaphoreSlim FirstLogin = new(1, 1);
         /// <summary>At work, of which logged in, of which busy logging in as an extra.</summary>
         public int Count, Connected, Joining;
+        /// <summary>Working on something right now.</summary>
+        public int Busy;
+        /// <summary>Whether the server has shown it can take one file in parts. Null until known.</summary>
+        public bool? SplitUploads, SplitDownloads;
         /// <summary>Connections the server turned down or kept dropping.</summary>
         public int Lost;
         public bool Borrowed, TurnedDown;
@@ -207,7 +219,11 @@ sealed class TransferQueue
         {
             lock (items)
             {
-                foreach (var item in items) if (item.State == ItemState.Working) item.State = ItemState.Waiting;
+                foreach (var item in items)
+                {
+                    if (item.State == ItemState.Working) item.State = ItemState.Waiting;
+                    foreach (var part in item.Parts ?? []) if (part.State == PartState.Working) PartBack(item, part);
+                }
                 running = null;
                 Changed();
             }
@@ -229,8 +245,8 @@ sealed class TransferQueue
                 {
                     news = changed.Task;
                     var limit = crew.Borrowed ? 1 : Math.Max(1, threadsFor(crew.Site) - crew.Lost);
-                    var waiting = shift.Halted ? 0 : items.Where(i => i.State == ItemState.Waiting && i.Site.Id == crew.Site.Id).Take(limit).Count();
-                    var unoccupied = crew.Count - items.Where(i => i.State == ItemState.Working).Take(crew.Count).Count();
+                    var waiting = shift.Halted ? 0 : Waiting(crew.Site, limit);
+                    var unoccupied = crew.Count - crew.Busy;
                     // The first one goes ahead alone, to see whether the server can be reached at all.
                     var wanted = crew.Connected == 0 ? Math.Min(waiting, 1) - crew.Count : Math.Min(limit - crew.Count, waiting - unoccupied);
                     for (; wanted > 0; wanted--)
@@ -261,15 +277,16 @@ sealed class TransferQueue
             {
                 var connected = link is { IsConnected: true };
                 if (!connected) Uncount();
-                QueueItem? item;
+                Job? job;
                 bool more;
                 Task news;
                 lock (items)
                 {
                     news = changed.Task;
                     if (shift.Halted || !items.Exists(i => i.State != ItemState.Failed && i.Site.Id == crew.Site.Id)) return;
-                    item = connected ? Take(crew.Site) : null;
-                    more = items.Exists(i => i.State == ItemState.Waiting && i.Site.Id == crew.Site.Id);
+                    job = connected ? Take(crew.Site) : null;
+                    more = Waiting(crew.Site, 1) > 0;
+                    if (job != null) crew.Busy++;
                 }
                 if (!connected && more)
                 {
@@ -278,16 +295,17 @@ sealed class TransferQueue
                     counted = true;
                     continue;
                 }
-                if (item == null)
+                if (job is not (QueueItem item, var piece))
                 {
                     await news.WaitAsync(shift.Stop); // others are still busy, and may hand something back
                     continue;
                 }
                 try
                 {
-                    var went = await Process(item, link!, crew, shift);
-                    if (went) Interlocked.Increment(ref shift.Moved); else Interlocked.Increment(ref shift.Skipped);
-                    Finish(item, ItemState.Waiting);
+                    var outcome = piece is Part part ? await DoPart(item, part, link!, shift) : await Process(item, link!, crew, shift);
+                    if (outcome == Outcome.Moved) Interlocked.Increment(ref shift.Moved);
+                    if (outcome == Outcome.Skipped) Interlocked.Increment(ref shift.Skipped);
+                    if (outcome is Outcome.Moved or Outcome.Skipped) Finish(item, ItemState.Waiting);
                     drops = 0;
                 }
                 catch (ServerException e) when (e.Lost)
@@ -302,7 +320,8 @@ sealed class TransferQueue
                             if (others) crew.Lost++;
                             else shift.Halted = true;
                         }
-                        item.State = ItemState.Waiting;
+                        if (piece is Part part) PartBack(item, part);
+                        else item.State = ItemState.Waiting;
                         Changed();
                     }
                     // One fresh login is tried. Anything more comes with a later piece.
@@ -312,10 +331,22 @@ sealed class TransferQueue
                 catch (Exception e) when (e is ServerException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
                 {
                     log($"{item.Name}: {e.Message.ReplaceLineEndings(" ")}", LogKind.Problem);
-                    Interlocked.Increment(ref shift.Failed);
                     item.Problem = e.Message.ReplaceLineEndings(" ");
-                    Finish(item, ItemState.Failed);
+                    if (piece is Part part) PartFailed(item, part, shift);
+                    else
+                    {
+                        Interlocked.Increment(ref shift.Failed);
+                        Finish(item, ItemState.Failed);
+                    }
                     drops = 0;
+                }
+                finally
+                {
+                    lock (items)
+                    {
+                        crew.Busy--;
+                        Changed();
+                    }
                 }
             }
         }
@@ -424,19 +455,31 @@ sealed class TransferQueue
     }
 
     /// <summary>The next one that can go now. Only while holding the list.</summary>
-    QueueItem? Take(Site site)
+    Job? Take(Site site)
     {
+        // A part of a big file that is already on its way comes first.
+        foreach (var split in items)
+        {
+            if (split.State != ItemState.Working || split.Site.Id != site.Id || split.Failing || split.Parts == null) continue;
+            if (split.Parts.Find(p => p.State == PartState.Waiting) is not Part part) continue;
+            part.State = PartState.Working;
+            Changed();
+            return new Job(split, part);
+        }
         var busy = items.Where(i => i.State == ItemState.Working).ToList();
         // Never two at once on the same file, at either end. The second one waits for the first.
         var item = items.Find(i => i.State == ItemState.Waiting && i.Site.Id == site.Id && !busy.Exists(b =>
             b.LocalPath.Equals(i.LocalPath, StringComparison.OrdinalIgnoreCase) || b.RemotePath.Equals(i.RemotePath, StringComparison.OrdinalIgnoreCase)));
         if (item == null) return null;
         item.State = ItemState.Working;
-        item.Done = item.From = 0;
-        item.Clock.Restart();
+        if (item.Parts == null)
+        {
+            item.Done = item.From = 0;
+            item.Clock.Restart();
+        }
         if (busy.Count > 0) several = true;
         Changed();
-        return item;
+        return new Job(item, null);
     }
 
     void Finish(QueueItem item, ItemState state)
@@ -473,16 +516,16 @@ sealed class TransferQueue
 
     // ---- one item ----
 
-    /// <returns>Whether anything went across.</returns>
-    async Task<bool> Process(QueueItem item, ServerSession link, Crew crew, Shift shift)
+    async Task<Outcome> Process(QueueItem item, ServerSession link, Crew crew, Shift shift)
     {
         var stop = shift.Stop;
         if (item.IsFolder)
         {
             await EnsureFolder(item, item.Upload ? item.RemotePath : item.LocalPath, link, crew, stop);
-            return true;
+            return Outcome.Moved;
         }
         await EnsureFolder(item, item.Upload ? ServerPath.Split(item.RemotePath).Folder : Path.GetDirectoryName(item.LocalPath)!, link, crew, stop);
+        if (item.Parts != null && await CarryOnSplit(item, link, shift) is Outcome carriedOn) return carriedOn;
 
         long size;
         DateTime? date;
@@ -525,7 +568,7 @@ sealed class TransferQueue
                 {
                     if (target == size) log($"Skipped: {item.Name} is already there", LogKind.Command);
                     else log($"Skipped: {item.Name}. The sizes differ: {Display.Size(size)} here to copy, {Display.Size(target)} already there", LogKind.Problem);
-                    return false;
+                    return Outcome.Skipped;
                 }
                 if (choice == WhenExists.Resume) start = target;
             }
@@ -555,8 +598,9 @@ sealed class TransferQueue
             return chosen;
         }
 
-        Begin(start);
         var wholeAlready = item.Started && there == size;
+        if (start == 0 && !wholeAlready && await StartSplit(item, size, date, link, crew, shift)) return Outcome.Split;
+        Begin(start);
         if (!wholeAlready)
         {
             item.Started = true;
@@ -612,7 +656,7 @@ sealed class TransferQueue
         var folder = item.Upload ? ServerPath.Split(item.RemotePath).Folder : Path.GetDirectoryName(item.LocalPath)!;
         Arrived?.Invoke(item.Upload, folder, new Entry(item.Upload ? ServerPath.Split(item.RemotePath).Name : Path.GetFileName(item.LocalPath),
             item.Upload ? item.RemotePath : item.LocalPath, false, size, date?.ToLocalTime()));
-        return true;
+        return Outcome.Moved;
 
         void Begin(long from)
         {
@@ -704,7 +748,8 @@ sealed class TransferQueue
             return new Progress(true, Doing(item), here, item.Size, rate, elapsed, remaining, queue);
         }
 
-        static string Doing(QueueItem item) => item.IsFolder ? $"Making folder {item.Name}" : $"{(item.Upload ? "Sending" : "Fetching")} {item.Name}";
+        static string Doing(QueueItem item) => item.IsFolder ? $"Making folder {item.Name}" :
+            $"{(item.Upload ? "Sending" : "Fetching")} {item.Name}{(item.Parts is { Count: var parts } ? $" in {parts} parts" : "")}";
     }
 }
 
