@@ -28,6 +28,8 @@ sealed class ServerSession : IDisposable
 {
     static readonly TimeSpan IdleBeforeKeepAlive = TimeSpan.FromSeconds(45);
 
+    const int FirstTry = 6000, Patience = 20000; // milliseconds
+
     readonly string password;
     AsyncFtpClient client;
     readonly Action<string, LogKind> log;
@@ -37,11 +39,10 @@ sealed class ServerSession : IDisposable
     string accepted = "";
     int? minutesAhead; // server clock compared with UTC, once known
     DateTime lastUsed = DateTime.UtcNow;
-    bool closed, refusedCertificate;
+    bool closed, refusedCertificate, wasSecure;
 
+    /// <summary>Includes what was learned while connecting, such as a certificate to remember.</summary>
     public Site Site { get; private set; }
-    /// <summary>Set when the person chose to remember the certificate.</summary>
-    public string? CertificateToRemember { get; private set; }
     public bool IsConnected => !closed && client.IsConnected;
     /// <summary>The connection dropped while nothing was being asked of it.</summary>
     public event Action<string>? Lost;
@@ -54,7 +55,8 @@ sealed class ServerSession : IDisposable
         this.log = log;
         this.ask = ask;
         this.password = password;
-        client = MakeClient(site, reuseSession: false);
+        reusingSession = site.NeedsSessionReuse && site.Connection != ConnectionType.Ftp;
+        client = MakeClient(site, reusingSession);
     }
 
     /// <param name="reuseSession">
@@ -86,7 +88,7 @@ sealed class ServerSession : IDisposable
             DataMode.Passive => site.UseSiteIpForPassive ? FtpDataConnectionType.PASVEX : FtpDataConnectionType.PASV,
             _ => FtpDataConnectionType.AutoPassive,
         };
-        config.ConnectTimeout = config.ReadTimeout = config.DataConnectionConnectTimeout = config.DataConnectionReadTimeout = 20000;
+        config.ConnectTimeout = config.ReadTimeout = config.DataConnectionConnectTimeout = config.DataConnectionReadTimeout = Patience;
         config.SelfConnectMode = FtpSelfConnectMode.Never; // reconnecting is ours to decide
         config.TimeConversion = FtpDate.ServerTime;
         config.LogDurations = false;
@@ -122,11 +124,7 @@ sealed class ServerSession : IDisposable
         refusedCertificate = answer == CertificateAnswer.Refuse;
         if (refusedCertificate) return false;
         accepted = fingerprint;
-        if (answer == CertificateAnswer.TrustAlways)
-        {
-            CertificateToRemember = fingerprint;
-            Site = Site with { TrustedCertificate = fingerprint };
-        }
+        if (answer == CertificateAnswer.TrustAlways) Site = Site with { TrustedCertificate = fingerprint };
         return true;
     }
 
@@ -144,7 +142,8 @@ sealed class ServerSession : IDisposable
     async Task LogIn(CancellationToken token)
     {
         await client.Connect(token);
-        if (client.IsEncrypted) log($"Secure connection: {NameOf(client.SslProtocol)}", LogKind.Reply);
+        wasSecure = client.IsEncrypted;
+        if (wasSecure) log($"Secure connection: {NameOf(client.SslProtocol)}", LogKind.Reply);
         // Without UTF-8 on offer, plain ASCII would turn accented letters into question marks.
         if (Site.Encoding == TextEncoding.Automatic && client.Encoding is ASCIIEncoding) client.Encoding = Encoding.GetEncoding(1252);
         foreach (var command in Site.CommandsAfterLogin.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
@@ -159,13 +158,17 @@ sealed class ServerSession : IDisposable
     /// </summary>
     async Task<T> OverData<T>(Func<Task<T>> job, CancellationToken token)
     {
+        // A strict server may leave the first try hanging instead of refusing it, so that one gets less time.
+        var testing = !dataProven && !reusingSession && client.IsEncrypted;
+        var config = client.Config;
         try
         {
+            if (testing) config.ReadTimeout = config.DataConnectionReadTimeout = FirstTry;
             var result = await job();
             dataProven = true;
             return result;
         }
-        catch (Exception e) when (!dataProven && !reusingSession && client.IsEncrypted && MayNeedReuse(e) && !token.IsCancellationRequested)
+        catch (Exception e) when (testing && MayNeedReuse(e) && !token.IsCancellationRequested)
         {
             log("This server is strict about secure file connections. Logging in again with TLS 1.2", LogKind.Command);
             var old = client;
@@ -175,8 +178,10 @@ sealed class ServerSession : IDisposable
             await LogIn(token);
             var result = await job();
             dataProven = true;
+            Site = Site with { NeedsSessionReuse = true };
             return result;
         }
+        finally { config.ReadTimeout = config.DataConnectionReadTimeout = Patience; }
     }
 
     static bool MayNeedReuse(Exception e) => e switch
@@ -220,9 +225,20 @@ sealed class ServerSession : IDisposable
             if (item.Name is "." or ".." or "" || item.SubType is FtpObjectSubType.SelfDirectory or FtpObjectSubType.ParentDirectory) continue;
             var folder = item.Type != FtpObjectType.File; // a link is opened like a folder
             entries.Add(new Entry(item.Name, ServerPath.Join(here, item.Name), folder, folder ? 0 : Math.Max(0, item.Size),
-                LocalTime(item.RawModified, utc ? 0 : minutesAhead ?? 0), item.RawPermissions ?? ""));
+                LocalTime(item.RawModified, utc ? 0 : minutesAhead ?? 0), Permissions(item)));
         }
         return new Listing(here, entries, null);
+    }
+
+    static string Permissions(FtpListItem item)
+    {
+        if (!string.IsNullOrEmpty(item.RawPermissions)) return item.RawPermissions;
+        if (item.Chmod <= 0) return "";
+        var kind = item.Type switch { FtpObjectType.File => "-", FtpObjectType.Link => "l", _ => "d" };
+        return kind + string.Concat($"{item.Chmod:000}"[^3..].Select(digit => (digit - '0') switch
+        {
+            7 => "rwx", 6 => "rw-", 5 => "r-x", 4 => "r--", 3 => "-wx", 2 => "-w-", 1 => "--x", _ => "---",
+        }));
     }
 
     static DateTime? LocalTime(DateTime listed, int minutesAhead)
@@ -298,7 +314,10 @@ sealed class ServerSession : IDisposable
                 case SocketException { SocketErrorCode: SocketError.ConnectionRefused }: return $"Nothing is answering at {Site.Address}, port {Site.Port}";
                 case SocketException { SocketErrorCode: SocketError.TimedOut or SocketError.HostUnreachable or SocketError.NetworkUnreachable }: return $"{Site.Address} could not be reached";
                 case AuthenticationException when refusedCertificate: return "The server's certificate was not accepted";
-                case AuthenticationException: return "A safe connection could not be made. ProTransfer only uses TLS 1.2 and 1.3";
+                case AuthenticationException:
+                case IOException when Site.Connection != ConnectionType.Ftp && !wasSecure: // old servers often just hang up
+                    return "A safe connection could not be made. ProTransfer only uses TLS 1.2 and 1.3";
+                case IOException: return "The connection was lost";
             }
         }
         var message = e is FtpCommandException ? e.Message[(e.Message.IndexOf("Message: ") is >= 0 and var at ? at + 9 : 0)..] : e.Message;

@@ -5,24 +5,33 @@ sealed class FilePanel : TableLayoutPanel
 {
     readonly Func<int, int> scale;
     readonly LogBox log;
+    readonly string side;
     readonly ToolStrip buttons, pathButtons;
     readonly ComboBox pathBox = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDown };
     readonly SmoothList list = new();
     readonly TotalsBar totals = new();
     readonly ImageList icons;
-    ToolStripButton? up;
+    ToolStripButton? up, disconnect, stop, refresh;
 
     Listing? listing;
-    string current = Folders.ThisPc;
+    string localPath = Folders.ThisPc, serverPath = "/";
     bool serverSide;
+    ServerSession? session;
+    CancellationTokenSource? working;
     SortBy sortBy = SortBy.Name;
     bool descending;
     int readNumber;
 
     public event EventHandler? Activated;
+    /// <summary>Fills the menu under the Connect button each time it opens.</summary>
+    public event Action<ToolStripItemCollection>? ConnectMenuOpening;
+    /// <summary>A login worked. Carries the site with anything learned on the way.</summary>
+    public event Action<Site>? Connected;
 
-    public FilePanel(Func<int, int> scale, LogBox log)
+    /// <param name="side">L or R, shown in the log so the two panels can be told apart.</param>
+    public FilePanel(Func<int, int> scale, LogBox log, string side)
     {
+        this.side = side;
         this.scale = scale;
         this.log = log;
         Dock = DockStyle.Fill;
@@ -99,8 +108,10 @@ sealed class FilePanel : TableLayoutPanel
         return button;
     }
 
-    /// <summary>Swaps this side between the PC and a server. Servers arrive in a later piece.</summary>
-    void ShowSide(bool server)
+    public bool IsServerSide => serverSide;
+
+    /// <summary>Swaps this side between the PC and a server. A connection stays open while the PC is on show.</summary>
+    public void ShowSide(bool server)
     {
         serverSide = server;
         var big = scale(26);
@@ -110,9 +121,16 @@ sealed class FilePanel : TableLayoutPanel
         buttons.Items.Clear();
         if (server)
         {
-            buttons.Items.Add(Button("Connect", Pictures.Connect(big), null));
-            buttons.Items.Add(Button("Disconnect", Pictures.Disconnect(big), null));
-            buttons.Items.Add(Button("Stop", Pictures.Stop(big), null));
+            var connect = new ToolStripDropDownButton(Pictures.Connect(big)) { ToolTipText = "Connect", ShowDropDownArrow = false };
+            connect.DropDownItems.Add(""); // a menu with nothing in it never opens
+            connect.DropDownOpening += (_, _) =>
+            {
+                connect.DropDownItems.Clear();
+                ConnectMenuOpening?.Invoke(connect.DropDownItems);
+            };
+            buttons.Items.Add(connect);
+            buttons.Items.Add(disconnect = Button("Disconnect", Pictures.Disconnect(big), Disconnect));
+            buttons.Items.Add(stop = Button("Stop", Pictures.Stop(big), () => working?.Cancel()));
         }
         else
         {
@@ -121,7 +139,7 @@ sealed class FilePanel : TableLayoutPanel
         buttons.Items.Add(Button("Pause", Pictures.Pause(big), null));
         buttons.Items.Add(new ToolStripSplitButton(Pictures.Play(big)) { ToolTipText = "Start queue", Enabled = false });
         buttons.Items.Add(Button("Transfer selected", Pictures.Transfer(big), null));
-        buttons.Items.Add(Button("Refresh", Pictures.Refresh(big), server ? null : Reload));
+        buttons.Items.Add(refresh = Button("Refresh", Pictures.Refresh(big), Reload));
         var side = Button(server ? "Show my PC" : "Show a server", server ? Pictures.Globe(big) : Pictures.House(big), () => ShowSide(!serverSide));
         side.Checked = !server;
         buttons.Items.Add(side);
@@ -141,69 +159,195 @@ sealed class FilePanel : TableLayoutPanel
         list.Columns.Add("Name");
         list.Columns.Add("Size", scale(77), HorizontalAlignment.Right);
         list.Columns.Add("Date Modified", scale(132));
-        if (server) list.Columns.Add("Attrib", scale(52));
+        if (server) list.Columns.Add("Attrib", scale(78));
         FitNameColumn();
-        pathBox.Enabled = !server;
-        up.Enabled = !server;
-        if (server)
+        pathBox.Text = "";
+        totals.Set(server ? "0 Files, 0 Folders, 0 Total (0 bytes)" : "", PlaceName);
+        UpdateButtons();
+        if (IsHandleCreated && (!server || session != null)) Open(CurrentPath);
+    }
+
+    string PlaceName => !serverSide ? "Local Browser" : session?.Site.Name ?? "Not connected";
+    string CurrentPath => serverSide ? serverPath : localPath;
+
+    void UpdateButtons()
+    {
+        var usable = !serverSide || session != null;
+        pathBox.Enabled = up!.Enabled = refresh!.Enabled = usable;
+        if (!serverSide) return;
+        disconnect!.Enabled = session != null;
+        stop!.Enabled = working != null;
+    }
+
+    // ---- servers ----
+
+    void Log(string text, LogKind kind)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        // Always queued, even from the window itself, so lines stay in the order they happened.
+        BeginInvoke(() => log.Write($"[{side}] {text}", kind));
+    }
+
+    public async void Connect(Site site)
+    {
+        if (site.Connection == ConnectionType.Sftp) { Log("SFTP is not built yet", LogKind.Problem); return; }
+        if (Secret.Decrypt(site.EncryptedPassword) is not string password)
         {
-            pathBox.Text = "";
-            totals.Set("0 Files, 0 Folders, 0 Total (0 bytes)", "Not connected");
+            Log($"The saved password for {site.Name} cannot be read on this PC. Type it again in Site Manager", LogKind.Problem);
+            return;
         }
-        else
+        Disconnect();
+        if (!serverSide) ShowSide(server: true);
+        totals.Set("0 Files, 0 Folders, 0 Total (0 bytes)", $"Connecting to {site.Name}");
+
+        var fresh = new ServerSession(site, password, Log, AskAboutCertificate);
+        fresh.Lost += reason => { if (IsHandleCreated) BeginInvoke(() => LostConnection(fresh, reason)); };
+        session = fresh;
+        serverPath = "/";
+        using var stopper = StartWork();
+        try
         {
-            totals.Set("", "Local Browser");
-            if (IsHandleCreated) Open(current);
+            await Task.Run(() => fresh.Connect(stopper.Token));
+            Listing found;
+            try { found = await Task.Run(() => fresh.List(site.RemotePath, stopper.Token)); }
+            catch (ServerException e) when (!e.Lost && site.RemotePath.Length > 0)
+            {
+                found = await Task.Run(() => fresh.List("", stopper.Token)); // the saved folder has gone
+            }
+            if (session != fresh) return;
+            serverPath = found.Path;
+            if (serverSide)
+            {
+                readNumber++;
+                Folders.Sort(found.Entries, sortBy, descending);
+                ShowListing(found, [], null, 0);
+                pathBox.Text = serverPath;
+            }
+            Connected?.Invoke(fresh.Site);
         }
+        catch (OperationCanceledException) { LostConnection(fresh, "Stopped"); }
+        catch (ServerException e) { LostConnection(fresh, e.Message); }
+        finally { EndWork(stopper); }
+    }
+
+    CancellationTokenSource StartWork()
+    {
+        working?.Cancel();
+        working = new CancellationTokenSource();
+        UpdateButtons();
+        return working;
+    }
+
+    void EndWork(CancellationTokenSource mine)
+    {
+        if (working == mine) working = null;
+        if (!IsDisposed) UpdateButtons();
+    }
+
+    CertificateAnswer AskAboutCertificate(CertificateQuestion question) =>
+        IsHandleCreated && !IsDisposed ? Invoke(() => CertificateWindow.Ask(FindForm()!, question)) : CertificateAnswer.Refuse;
+
+    public void Disconnect()
+    {
+        if (session is not ServerSession old) return;
+        working?.Cancel();
+        _ = Task.Run(old.Disconnect);
+        ClearServer();
+    }
+
+    void LostConnection(ServerSession which, string reason)
+    {
+        if (session != which) return;
+        Log(reason, LogKind.Problem);
+        which.Dispose();
+        ClearServer();
+    }
+
+    void ClearServer()
+    {
+        session = null;
+        if (!serverSide || IsDisposed) return;
+        listing = null;
+        readNumber++;
+        ClearRows();
+        pathBox.Text = "";
+        totals.Set("0 Files, 0 Folders, 0 Total (0 bytes)", PlaceName);
+        UpdateButtons();
+    }
+
+    /// <summary>Says goodbye to the server properly when the program closes, without making anyone wait long.</summary>
+    public void Shut()
+    {
+        if (session is not ServerSession old) return;
+        session = null;
+        Task.Run(old.Disconnect).Wait(1500);
+    }
+
+    /// <summary>Where this side opens when it next shows the PC.</summary>
+    public void SetLocalFolder(string path)
+    {
+        if (serverSide) localPath = path;
+        else Open(path);
     }
 
     // ---- opening folders ----
 
+    string? ParentPath => serverSide ? ServerPath.Parent(serverPath) : Folders.Parent(localPath);
+
     public void GoUp()
     {
-        if (serverSide || Folders.Parent(current) is not string parent) return;
-        Open(parent, select: current);
+        if (ParentPath is string parent) Open(parent, select: CurrentPath);
     }
 
-    public void Reload() { if (!serverSide) Open(current); }
+    public void Reload() => Open(CurrentPath);
+
+    async Task<Listing> Read(string typed, string from, ServerSession? server, CancellationToken stopping)
+    {
+        var found = server != null
+            ? await server.List(ServerPath.Resolve(typed, from), stopping)
+            : Folders.Read(Folders.Resolve(typed, from));
+        Folders.Sort(found.Entries, sortBy, descending);
+        return found;
+    }
 
     /// <summary>Opens what was typed or picked. A bad path is noted in the log and the panel stays put.</summary>
     public async void Open(string typed, string? select = null)
     {
-        if (serverSide) return;
+        var server = serverSide ? session : null;
+        if (serverSide && server == null) return;
         var number = ++readNumber; // a newer request makes this one out of date
-        var from = current;
+        var from = CurrentPath;
+        using var stopper = server != null && working == null ? StartWork() : new CancellationTokenSource();
         try
         {
-            var (path, found) = await Task.Run(() =>
-            {
-                var full = Folders.Resolve(typed, from);
-                var result = Folders.Read(full);
-                Folders.Sort(result.Entries, sortBy, descending);
-                return (full, result);
-            });
+            var found = await Task.Run(() => Read(typed, from, server, stopper.Token));
             if (number != readNumber || IsDisposed) return;
 
-            var same = listing != null && path == current;
+            var same = listing != null && found.Path == from;
             var keepSelected = same ? SelectedPaths() : [];
             var keepFocus = select ?? (same ? PathAt(list.FocusedItem?.Index ?? -1) : null);
             var keepTop = same && listing!.Entries.Count > 0 ? list.TopItem?.Index ?? 0 : 0;
-            current = path;
+            if (serverSide) serverPath = found.Path;
+            else localPath = found.Path;
             ShowListing(found, keepSelected, keepFocus, keepTop);
-            pathBox.Text = path;
+            pathBox.Text = found.Path;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        catch (OperationCanceledException) { if (server != null) LostConnection(server, "Stopped, so the connection was closed"); }
+        catch (ServerException e) when (e.Lost) { LostConnection(server!, e.Message); }
+        catch (Exception e) when (e is ServerException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
             if (number != readNumber || IsDisposed) return;
-            pathBox.Text = current;
+            pathBox.Text = CurrentPath;
             var reason = e switch
             {
                 UnauthorizedAccessException => "Windows does not allow it",
                 DirectoryNotFoundException or FileNotFoundException => "it was not found",
                 _ => e.Message,
             };
-            log.Write($"Cannot open {typed}: {reason}", LogKind.Problem);
+            if (server != null) Log($"Cannot open {typed}: {reason}", LogKind.Problem);
+            else log.Write($"Cannot open {typed}: {reason}", LogKind.Problem);
         }
+        finally { EndWork(stopper); }
     }
 
     void OpenFocused()
@@ -216,7 +360,7 @@ sealed class FilePanel : TableLayoutPanel
 
     // ---- rows ----
 
-    bool HasParentRow => listing != null && listing.Path != Folders.ThisPc;
+    bool HasParentRow => listing != null && ParentPath != null;
     int Offset => HasParentRow ? 1 : 0;
 
     Entry? EntryAt(int index)
@@ -260,14 +404,14 @@ sealed class FilePanel : TableLayoutPanel
         Native.ShowSortArrow(list, (int)sortBy, descending);
         FitNameColumn();
         list.Invalidate();
-        totals.Set(Display.Totals(found), "Local Browser");
+        totals.Set(Display.Totals(found), PlaceName);
     }
 
     ListViewItem MakeRow(int index)
     {
         if (HasParentRow && index == 0) return new ListViewItem(["Parent Directory", "", "", ""], iconNumbers["parent"]);
         if (EntryAt(index) is not Entry entry) return new ListViewItem(["", "", "", ""]);
-        return new ListViewItem([entry.Name, entry.IsFolder ? "" : Display.Size(entry.Size), Display.Date(entry.Modified), ""], IconFor(entry));
+        return new ListViewItem([entry.Name, entry.IsFolder ? "" : Display.Size(entry.Size), Display.Date(entry.Modified), entry.Attributes], IconFor(entry));
     }
 
     // Rows made on demand must name their icon by number; a name is ignored.
@@ -362,7 +506,7 @@ sealed class FilePanel : TableLayoutPanel
         }
         else if (e.KeyCode == Keys.Escape)
         {
-            pathBox.Text = current;
+            pathBox.Text = CurrentPath;
             FocusList();
         }
         else return;
@@ -373,6 +517,12 @@ sealed class FilePanel : TableLayoutPanel
     {
         var text = pathBox.Text;
         pathBox.Items.Clear();
+        if (serverSide)
+        {
+            for (string? path = serverPath; path != null; path = ServerPath.Parent(path)) pathBox.Items.Insert(0, path);
+            pathBox.Text = text;
+            return;
+        }
         pathBox.Items.Add(Folders.ThisPc);
         foreach (var drive in Environment.GetLogicalDrives()) pathBox.Items.Add(drive);
         pathBox.Items.Add(Environment.GetFolderPath(Environment.SpecialFolder.Desktop));

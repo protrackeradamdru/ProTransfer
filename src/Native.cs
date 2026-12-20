@@ -43,6 +43,12 @@ static class Native
 
     public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, "Explorer", null);
 
+    public static void ScrollToBottom(Control control)
+    {
+        const int verticalScroll = 0x115, toBottom = 7;
+        SendMessageW(control.Handle, verticalScroll, toBottom, IntPtr.Zero);
+    }
+
     /// <summary>The icon Windows uses for a kind of file. Does not open the file.</summary>
     public static Bitmap? FileIcon(string nameOrExtension, bool folder)
     {

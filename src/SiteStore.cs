@@ -37,6 +37,11 @@ sealed class SiteStore
     readonly string file;
     string Backup => file + ".bak";
 
+    const int HistoryLength = 10;
+
+    /// <summary>Servers used before, newest first. Quick Connect ones are kept here with their encrypted password.</summary>
+    public List<Site> History { get; private set; } = [];
+
     public SiteGroup Root { get; private set; } = new() { Name = "Sites" };
 
     public SiteStore(string? folder = null)
@@ -48,6 +53,8 @@ sealed class SiteStore
     /// <summary>Returns a plain message if something was wrong, otherwise null.</summary>
     public string? Load()
     {
+        try { History = JsonSerializer.Deserialize<List<Site>>(File.ReadAllText(HistoryFile), Format) ?? []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
         if (!File.Exists(file) && !File.Exists(Backup)) return null;
         if (Read(file) is SiteGroup good) { Root = good; return null; }
 
@@ -56,6 +63,32 @@ sealed class SiteStore
         if (Read(Backup) is not SiteGroup older) return "The site list could not be read. The damaged file was kept.";
         Root = older;
         return "The site list was damaged, so the copy from the save before was used.";
+    }
+
+    string HistoryFile => Path.Combine(Path.GetDirectoryName(file)!, "history.json");
+
+    static List<Site>? ListHolding(SiteGroup group, Guid id) =>
+        group.Sites.Any(s => s.Id == id) ? group.Sites : group.Groups.Select(g => ListHolding(g, id)).FirstOrDefault(found => found != null);
+
+    /// <summary>The saved site, as it is now, or null for one that was never saved or has been deleted.</summary>
+    public Site? Find(Guid id) => ListHolding(Root, id)?.First(s => s.Id == id);
+
+    /// <summary>Keeps what was learned while connecting and puts the server at the top of the history.</summary>
+    public void Connected(Site used)
+    {
+        if (ListHolding(Root, used.Id) is List<Site> list)
+        {
+            var at = list.FindIndex(s => s.Id == used.Id);
+            var known = list[at] with { TrustedCertificate = used.TrustedCertificate, NeedsSessionReuse = used.NeedsSessionReuse };
+            if (known != list[at]) { list[at] = known; Save(); }
+            used = known with { EncryptedPassword = "" }; // the site list already holds it
+        }
+        History.RemoveAll(s => s.Id == used.Id || (Find(s.Id) == null && s.Address == used.Address && s.Port == used.Port && s.UserName == used.UserName));
+        History.Insert(0, used);
+        if (History.Count > HistoryLength) History.RemoveRange(HistoryLength, History.Count - HistoryLength);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(HistoryFile + ".new", JsonSerializer.Serialize(History, Format));
+        File.Move(HistoryFile + ".new", HistoryFile, overwrite: true);
     }
 
     static SiteGroup? Read(string path)

@@ -19,11 +19,16 @@ sealed class MainForm : Form
         KeyPreview = true;
 
         var log = new LogBox();
-        left = new FilePanel(S, log);
-        right = new FilePanel(S, log);
+        left = new FilePanel(S, log, "L");
+        right = new FilePanel(S, log, "R");
         active = left;
         left.Activated += (_, _) => Activate(left);
         right.Activated += (_, _) => Activate(right);
+        foreach (var panel in new[] { left, right })
+        {
+            panel.ConnectMenuOpening += items => FillConnectMenu(items, panel);
+            panel.Connected += site => HasConnected(panel, site, log);
+        }
 
         var queue = new SmoothList();
         queue.Columns.Add("Name", S(660));
@@ -51,6 +56,57 @@ sealed class MainForm : Form
     {
         using var window = new SiteManager(sites, S);
         window.ShowDialog(this);
+        if (window.ToConnect is Site site) ServerPanel.Connect(site);
+    }
+
+    /// <summary>The side a new connection goes to: the active one if it shows servers, otherwise the right.</summary>
+    FilePanel ServerPanel => active.IsServerSide ? active : right;
+
+    void OpenQuickConnect(FilePanel panel)
+    {
+        using var window = new QuickConnect(S);
+        if (window.ShowDialog(this) == DialogResult.OK) panel.Connect(window.Chosen!);
+    }
+
+    void FillConnectMenu(ToolStripItemCollection items, FilePanel panel)
+    {
+        items.Add(new ToolStripMenuItem("Quick Connect", null, (_, _) => OpenQuickConnect(panel)) { ShortcutKeyDisplayString = "F8" });
+        items.Add(new ToolStripSeparator());
+        var history = new ToolStripMenuItem("History") { Enabled = sites.History.Count > 0 };
+        foreach (var used in sites.History)
+            history.DropDownItems.Add(Entry(sites.Find(used.Id) ?? used));
+        items.Add(history);
+        if (sites.Root.CountSites() + sites.Root.Groups.Count > 0) items.Add(new ToolStripSeparator());
+        AddGroup(items, sites.Root);
+
+        void AddGroup(ToolStripItemCollection into, SiteGroup group)
+        {
+            foreach (var child in group.Groups.OrderBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase))
+            {
+                var inner = new ToolStripMenuItem(Plain(child.Name)) { Enabled = child.CountSites() > 0 };
+                AddGroup(inner.DropDownItems, child);
+                into.Add(inner);
+            }
+            foreach (var site in group.Sites.OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase)) into.Add(Entry(site));
+        }
+
+        ToolStripMenuItem Entry(Site site) => new(Plain(site.Name), null, (_, _) => panel.Connect(site)) { Enabled = site.Address.Length > 0 };
+        static string Plain(string text) => text.Replace("&", "&&"); // otherwise menus underline the next letter
+    }
+
+    void HasConnected(FilePanel panel, Site site, LogBox log)
+    {
+        try { sites.Connected(site); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"The history could not be saved: {e.Message}", LogKind.Problem); }
+        var other = panel == left ? right : left;
+        if (site.LocalPath.Length > 0 && !other.IsServerSide) other.Open(site.LocalPath);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        left.Shut();
+        right.Shut();
+        base.OnFormClosed(e);
     }
 
     int S(int size) => (int)Math.Round(size * DeviceDpi / 96.0);
@@ -92,7 +148,8 @@ sealed class MainForm : Form
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
         var start = Directory.Exists(desktop) ? desktop : Folders.ThisPc;
         left.Open(start);
-        right.Open(start);
+        right.ShowSide(server: true); // normally the PC is on the left and a server on the right
+        right.SetLocalFolder(start);
     }
 
     protected override void OnShown(EventArgs e)
@@ -121,7 +178,7 @@ sealed class MainForm : Form
     MenuStrip MakeMenu()
     {
         var menu = new MenuStrip { Renderer = new FlatRenderer(), Padding = new Padding(0, S(2), 0, S(2)) };
-        Add("Session", Item("Connect"), Item("Disconnect"), new ToolStripSeparator(), Item("Exit", Close));
+        Add("Session", Item("Quick Connect", () => OpenQuickConnect(ServerPanel), Keys.F8), Item("Disconnect", () => ServerPanel.Disconnect()), new ToolStripSeparator(), Item("Exit", Close));
         Add("Sites", Item("Site Manager", OpenSiteManager));
         Add("Options");
         Add("Queue", Item("Start"), Item("Pause"));

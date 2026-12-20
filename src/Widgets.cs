@@ -103,10 +103,13 @@ sealed class LogBox : RichTextBox
         Margin = Padding.Empty;
     }
 
+    int lineCount;
+
     public void Write(string text, LogKind kind)
     {
-        if (Lines.Length > MostLines)
+        if (++lineCount > MostLines)
         {
+            lineCount -= MostLines / 5;
             Select(0, GetFirstCharIndexFromLine(MostLines / 5));
             ReadOnly = false;
             SelectedText = "";
@@ -121,7 +124,7 @@ sealed class LogBox : RichTextBox
             _ => Color.Black,
         };
         AppendText($"{(TextLength > 0 ? "\n" : "")}[{DateTime.Now:HH:mm:ss}] {text}");
-        ScrollToCaret();
+        Native.ScrollToBottom(this);
     }
 }
 

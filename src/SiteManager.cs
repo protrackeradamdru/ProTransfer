@@ -3,7 +3,7 @@ namespace ProTransfer;
 /// <summary>The Site Manager window: the site list on the left, the settings on the right.</summary>
 sealed class SiteManager : Form
 {
-    static readonly string[] ConnectionNames = ["FTP", "FTP using explicit TLS", "FTP using implicit TLS", "SFTP over SSH"];
+    public static readonly string[] ConnectionNames = ["FTP", "FTP using explicit TLS", "FTP using implicit TLS", "SFTP over SSH"];
 
     readonly SiteStore store;
     readonly Func<int, int> scale;
@@ -45,8 +45,7 @@ sealed class SiteManager : Form
         var newGroup = Push("New Group", AddGroup);
         delete = Push("Delete", DeleteSelected);
         apply = Push("Apply", () => Apply());
-        connect = Push("Connect", () => { });
-        connect.Enabled = false; // arrives with piece 3
+        connect = Push("Connect", ConnectToShown);
         close = Push("Close", Close);
         CancelButton = close;
 
@@ -446,7 +445,22 @@ sealed class SiteManager : Form
 
     bool HasChanges => shown != null && (passwordTyped || ReadSettings(shown) != shown);
 
-    void Changed() { if (!filling) apply.Enabled = HasChanges; }
+    void Changed()
+    {
+        if (filling) return;
+        apply.Enabled = HasChanges;
+        connect.Enabled = shown != null && address.Text.Trim().Length > 0;
+    }
+
+    /// <summary>Set when the window was closed with Connect.</summary>
+    public Site? ToConnect { get; private set; }
+
+    void ConnectToShown()
+    {
+        if (shown == null || !Apply()) return;
+        ToConnect = shown;
+        Close();
+    }
 
     ConnectionType lastConnection;
 
