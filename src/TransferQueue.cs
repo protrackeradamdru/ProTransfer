@@ -313,13 +313,22 @@ sealed class TransferQueue
                 done = await Move(0);
             }
 
+            async Task<(long, long?)> Measure() => (item.Upload ? done : size,
+                item.Upload ? await link.SizeOf(item.RemotePath, stop) : new FileInfo(item.LocalPath).Length);
+
             Task<long> Move(long from) => item.Upload
                 ? link.Upload(item.LocalPath, item.RemotePath, from, Reporter(), stop)
                 : link.Download(item.RemotePath, item.LocalPath, from, Reporter(), stop);
 
             // The same file must now be at both ends.
-            var expected = item.Upload ? done : size;
-            var arrived = item.Upload ? await link.SizeOf(item.RemotePath, stop) : new FileInfo(item.LocalPath).Length;
+            var (expected, arrived) = await Measure();
+            if (arrived != expected && start > 0)
+            {
+                log($"{item.Name} does not add up after carrying on, so the whole file is sent again", LogKind.Command);
+                lock (items) { start = currentDone = currentFrom = 0; currentClock.Restart(); }
+                done = await Move(0);
+                (expected, arrived) = await Measure();
+            }
             if (arrived != expected)
             {
                 item.Started = false; // something is off, so next time it asks instead of carrying on

@@ -89,14 +89,19 @@ async Task Transfers(string work)
     await Up();
     Check($"skip for all asks once (asked {asked})", asked == 1 && queue.Count == 0);
 
+    var lastThere = "";
     // pause half way through a big file, then carry on
     foreach (var d in Directory.GetDirectories(back)) Directory.Delete(d, true);
-    foreach (var upload in new[] { true, false })
+    foreach (var upload in new[] { true, false, true, false, true, false })
     {
         var big = Path.Combine(source, "set", "big one.bin");
         var local = upload ? big : Path.Combine(back, "big again.bin");
         var there = $"{remote}/big again.bin";
         asked = 0; reply = WhenExists.Overwrite; forAll = false;
+        if (File.Exists(local) && !upload) File.Delete(local);
+        if (upload && await session.SizeOf(there, default) != null) there = there.Replace("again", "again" + Random.Shared.Next(1000));
+        lastThere = upload ? there : lastThere;
+        if (!upload) there = lastThere;
         queue.Add([new QueueItem { Upload = upload, LocalPath = local, RemotePath = there, Site = known, BaseFolder = upload ? remote : back, Size = 30_000_000 }]);
         var run = queue.Start();
         while (queue.IsRunning && queue.Snapshot().Done < 3_000_000) await Task.Delay(1);
@@ -106,7 +111,7 @@ async Task Transfers(string work)
         long partial = upload ? await session.SizeOf(there, default) ?? -1 : File.Exists(local) ? new FileInfo(local).Length : -1;
         await queue.Start();
         Check($"{(upload ? "upload" : "download")} paused at {partial:N0} and carried on (kept {kept}, asked {asked})", kept == 1 && partial is > 0 and < 30_000_000 && queue.Count == 0 && asked == 0);
-        if (!upload) Check("the resumed file is identical", SHA256.HashData(File.ReadAllBytes(big)).SequenceEqual(SHA256.HashData(File.ReadAllBytes(local))));
+        if (!upload) Check("the resumed file is identical, after going both ways in parts", SHA256.HashData(File.ReadAllBytes(big)).SequenceEqual(SHA256.HashData(File.ReadAllBytes(local))));
     }
 
     // one bad file must not stop the rest

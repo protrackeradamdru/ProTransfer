@@ -20,11 +20,7 @@ sealed partial class ServerSession
     {
         if (client.HasFeature(FtpCapability.SIZE))
         {
-            if (binary != client) // some servers refuse SIZE in text mode
-            {
-                await client.Execute("TYPE I", token);
-                binary = client;
-            }
+            await UseBinary(token); // some servers refuse SIZE in text mode
             var reply = await client.Execute("SIZE " + OneLine(path), token);
             if (reply.Success && long.TryParse(reply.Message.Trim(), out var size)) return size;
             if (reply.Code.StartsWith("55")) return null;
@@ -32,6 +28,13 @@ sealed partial class ServerSession
         var (folder, name) = ServerPath.Split(path);
         var listed = await OverData(() => ListFolder(folder, token), token);
         return listed.Entries.FirstOrDefault(e => !e.IsFolder && e.Name == name)?.Size;
+    }
+
+    async Task UseBinary(CancellationToken token)
+    {
+        if (binary == client) return;
+        await client.Execute("TYPE I", token);
+        binary = client;
     }
 
     /// <summary>The exact date of a file, or null when the server does not say.</summary>
@@ -77,10 +80,10 @@ sealed partial class ServerSession
         await using var file = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         file.Position = start;
         var name = OneLine(remotePath);
-        var opened = start > 0
-            ? await client.OpenAppend(name, FtpDataType.Binary, -1, token)
-            : await client.OpenWrite(name, FtpDataType.Binary, -1, token);
-        var sending = (FtpDataStream)opened;
+        // Carrying on names the exact place (REST) instead of adding to the end (APPE). After a pause or a drop, a slow
+        // server may still be writing what it was sent before. Written to the same places, that does no harm.
+        await UseBinary(token);
+        var sending = await OpenData(client, "STOR " + name, start, token);
         try
         {
             var buffer = new byte[Chunk];
@@ -132,6 +135,8 @@ sealed partial class ServerSession
         }
     }, token), stop);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OpenDataStreamAsync")]
+    static extern Task<FtpDataStream> OpenData(AsyncFtpClient client, string command, long restart, CancellationToken token);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_socket")] static extern ref Socket? SocketOf(FtpSocketStream stream);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_sslStream")] static extern ref FtpSslStream? SecureOf(FtpSocketStream stream);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_customStream")] static extern ref IFtpStream? CustomOf(FtpSocketStream stream);
