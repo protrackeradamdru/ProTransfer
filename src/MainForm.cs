@@ -18,7 +18,7 @@ sealed class MainForm : Form
         MinimumSize = new Size(S(800), S(500));
         KeyPreview = true;
 
-        var log = new LogBox();
+        log = new LogBox();
         left = new FilePanel(S, log, "L");
         right = new FilePanel(S, log, "R");
         active = left;
@@ -28,15 +28,20 @@ sealed class MainForm : Form
         {
             panel.ConnectMenuOpening += items => FillConnectMenu(items, panel);
             panel.Connected += site => HasConnected(panel, site, log);
+            panel.TransferWanted += startNow => Transfer(panel, startNow);
+            panel.StartWanted += StartQueue;
+            panel.PauseWanted += PauseQueue;
+            panel.StateChanged += UpdateTransferButtons;
         }
 
-        var queue = new SmoothList();
-        queue.Columns.Add("Name", S(660));
-        queue.RetrieveVirtualItem += (_, e) => e.Item = new ListViewItem("");
-        queue.ClientSizeChanged += (_, _) => queue.Columns[0].Width = Math.Max(S(120), queue.ClientSize.Width - S(2));
+        queue = new TransferQueue(MakeTransferSession,
+            site => new[] { left, right }.Select(p => p.AnySession).FirstOrDefault(s => s?.Site.Id == site.Id), log.Write,
+            question => IsHandleCreated ? Invoke(() => ExistsWindow.Ask(this, question)) : new ExistsAnswer(null, false));
+        queue.Arrived += (onServer, folder, entry) => { lock (arrivals) arrivals.Add((onServer, folder, entry)); };
+        queueList = new QueueList(queue, S);
 
         top = Split(Orientation.Vertical, left, right);
-        bottom = Split(Orientation.Vertical, queue, log);
+        bottom = Split(Orientation.Vertical, queueList, log);
         rows = Split(Orientation.Horizontal, top, bottom);
         // The divider runs straight down the window, as one line.
         top.SplitterMoved += (_, _) => Match(top, bottom);
@@ -44,12 +49,103 @@ sealed class MainForm : Form
 
         var menu = MakeMenu();
         Controls.Add(rows);
-        Controls.Add(new BottomBar(S));
+        Controls.Add(bar = new BottomBar(S));
         Controls.Add(menu);
         MainMenuStrip = menu;
         Activate(left);
 
         if (sites.Load() is string problem) log.Write(problem, LogKind.Problem);
+        beat.Tick += (_, _) => Beat();
+        beat.Start();
+    }
+
+    // ---- transfers ----
+
+    readonly TransferQueue queue;
+    readonly QueueList queueList;
+    readonly BottomBar bar;
+    readonly LogBox log;
+    readonly System.Windows.Forms.Timer beat = new() { Interval = 200 };
+    readonly List<(bool OnServer, string Folder, Entry Entry)> arrivals = [];
+    CancellationTokenSource? collecting;
+    bool startWhenCollected;
+
+    /// <summary>Refreshes the queue, the bottom bar and the arrivals together, a few times a second however fast files go.</summary>
+    void Beat()
+    {
+        queueList.UpdateNow();
+        bar.Show(queue.Snapshot());
+        UpdateTransferButtons();
+        List<(bool OnServer, string Folder, Entry Entry)> fresh;
+        lock (arrivals)
+        {
+            if (arrivals.Count == 0) return;
+            fresh = [.. arrivals];
+            arrivals.Clear();
+        }
+        foreach (var panel in new[] { left, right })
+            foreach (var onServer in new[] { true, false })
+                panel.ShowArrivals(onServer, fresh.Where(a => a.OnServer == onServer).Select(a => (a.Folder, a.Entry)));
+    }
+
+    void UpdateTransferButtons()
+    {
+        if (queue == null) return; // still being built
+        var running = queue.IsRunning || collecting != null;
+        var ready = left.Folder != null && right.Folder != null && left.IsServerSide != right.IsServerSide && (left.Session ?? right.Session) != null;
+        foreach (var panel in new[] { left, right }) panel.SetTransferState(ready, queue.Count > 0 && !queue.IsRunning, running);
+    }
+
+    /// <summary>Only for a server already logged in to, so anything new about its certificate is refused rather than asked.</summary>
+    ServerSession MakeTransferSession(Site site) =>
+        new(site, Secret.Decrypt(site.EncryptedPassword) ?? "", (text, kind) => log.Write($"[Q] {text}", kind), _ => CertificateAnswer.Refuse, proven: true);
+
+    async void Transfer(FilePanel from, bool startNow)
+    {
+        var to = from == left ? right : left;
+        var chosen = from.Selected();
+        if (chosen.Count == 0 || from.Folder is not string source || to.Folder is not string target || collecting != null) return;
+        if ((from.Session ?? to.Session) is not ServerSession server || from.IsServerSide == to.IsServerSide) return;
+
+        collecting = new CancellationTokenSource();
+        startWhenCollected = startNow;
+        var stop = collecting.Token;
+        void Add(List<QueueItem> items)
+        {
+            queue.Add(items);
+            if (startNow && items.Count > 0) _ = queue.Start(); // no need to wait until a big folder has been looked through
+        }
+        try
+        {
+            if (to.IsServerSide) await Task.Run(() => Collector.Uploads(chosen, source, target, server.SiteForMore, Add, log.Write, stop));
+            else await Task.Run(() => Collector.Downloads(chosen, target, source, server, Add, log.Write, stop));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) when (e is ServerException or IOException or UnauthorizedAccessException) { log.Write(e.Message, LogKind.Problem); }
+        finally
+        {
+            collecting.Dispose();
+            collecting = null;
+        }
+        if (startWhenCollected) StartQueue(); // in case the queue ran dry while the last folder was being read
+    }
+
+    void StartQueue() => _ = queue.Start();
+
+    void PauseQueue()
+    {
+        startWhenCollected = false;
+        collecting?.Cancel();
+        queue.Pause();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (queue.IsRunning && e.CloseReason == CloseReason.UserClosing &&
+            MessageBox.Show(this, "Files are still being transferred. Stop and close?", "ProTransfer", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            e.Cancel = true;
+        else PauseQueue();
+        base.OnFormClosing(e);
     }
 
     void OpenSiteManager()
@@ -181,7 +277,7 @@ sealed class MainForm : Form
         Add("Session", Item("Quick Connect", () => OpenQuickConnect(ServerPanel), Keys.F8), Item("Disconnect", () => ServerPanel.Disconnect()), new ToolStripSeparator(), Item("Exit", Close));
         Add("Sites", Item("Site Manager", OpenSiteManager));
         Add("Options");
-        Add("Queue", Item("Start"), Item("Pause"));
+        Add("Queue", Item("Start", StartQueue), Item("Pause", PauseQueue));
         Add("Commands");
         Add("Tools");
         Add("Directory", Item("Parent Directory", () => active.GoUp()), Item("Refresh", () => active.Reload(), Keys.F5));

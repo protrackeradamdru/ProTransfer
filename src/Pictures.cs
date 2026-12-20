@@ -160,6 +160,16 @@ static class Pictures
         g.DrawLine(handle, 12, 19, 5, 26);
     });
 
+    public static Bitmap QueueArrow(int width, int height, bool up)
+    {
+        using var arrow = up ? Up(width) : Draw(width, g =>
+            Fill(g, Blue, new(16, 29), new(28, 16), new(20.5f, 16), new(20.5f, 3), new(11.5f, 3), new(11.5f, 16), new(4, 16)));
+        var padded = new Bitmap(width, height);
+        using var canvas = Graphics.FromImage(padded);
+        canvas.DrawImage(arrow, 0, (height - width) / 2, width, width);
+        return padded;
+    }
+
     public static Icon Window()
     {
         using var bitmap = Transfer(32);

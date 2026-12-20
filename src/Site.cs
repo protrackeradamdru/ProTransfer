@@ -3,6 +3,8 @@ namespace ProTransfer;
 enum ConnectionType { Ftp, FtpsExplicit, FtpsImplicit, Sftp }
 enum LoginType { Normal, Anonymous }
 enum TextEncoding { Automatic, Utf8, Western }
+/// <summary>What to do when a file is already at the other end.</summary>
+enum WhenExists { Ask, Skip, Overwrite, Resume }
 enum DataMode { Automatic, Passive, Active }
 
 /// <summary>One saved server. The password is only ever held here in its encrypted form.</summary>
@@ -27,6 +29,7 @@ sealed record Site
     public int RetryCount { get; init; } = 3;
     public string CommandsAfterLogin { get; init; } = "";
     public int Threads { get; init; } = 1;
+    public WhenExists WhenExists { get; init; }
     public DataMode DataMode { get; init; }
     public bool UseSiteIpForPassive { get; init; } = true;
     /// <summary>Fingerprint of a certificate the person chose to trust for this site.</summary>

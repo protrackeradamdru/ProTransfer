@@ -1,7 +1,7 @@
 namespace ProTransfer;
 
 /// <summary>One row in a file panel.</summary>
-sealed record Entry(string Name, string FullPath, bool IsFolder, long Size, DateTime? Modified, string Attributes = "");
+sealed record Entry(string Name, string FullPath, bool IsFolder, long Size, DateTime? Modified, string Attributes = "", bool IsLink = false);
 
 /// <summary>The contents of one folder, with the totals shown under the panel.</summary>
 sealed record Listing(string Path, List<Entry> Entries, long? FreeSpace)
@@ -129,6 +129,9 @@ static class Display
 
     public static string Date(DateTime? date) =>
         date?.ToString("dd/MM/yyyy HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) ?? "";
+
+    public static string Time(TimeSpan time, bool hours = false) =>
+        hours || time.TotalHours >= 1 ? $"{(int)time.TotalHours:00}:{time:mm\\:ss}" : $"{time:mm\\:ss}";
 
     public static string Totals(Listing listing)
     {

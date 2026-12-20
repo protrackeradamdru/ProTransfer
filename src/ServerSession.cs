@@ -24,7 +24,7 @@ sealed class ServerException(string message, bool lost) : Exception(message)
 }
 
 /// <summary>One login to one server. No window code here, so it can be tested on its own.</summary>
-sealed class ServerSession : IDisposable
+sealed partial class ServerSession : IDisposable
 {
     static readonly TimeSpan IdleBeforeKeepAlive = TimeSpan.FromSeconds(45);
 
@@ -43,14 +43,18 @@ sealed class ServerSession : IDisposable
 
     /// <summary>Includes what was learned while connecting, such as a certificate to remember.</summary>
     public Site Site { get; private set; }
+    /// <summary>The site as a second login needs it, trusting whatever was trusted for this one.</summary>
+    public Site SiteForMore => accepted.Length > 0 ? Site with { TrustedCertificate = accepted } : Site;
     public bool IsConnected => !closed && client.IsConnected;
     /// <summary>The connection dropped while nothing was being asked of it.</summary>
     public event Action<string>? Lost;
 
     static ServerSession() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
-    public ServerSession(Site site, string password, Action<string, LogKind> log, Func<CertificateQuestion, CertificateAnswer> ask)
+    /// <param name="proven">True when another login to this server has already opened file connections in the same way.</param>
+    public ServerSession(Site site, string password, Action<string, LogKind> log, Func<CertificateQuestion, CertificateAnswer> ask, bool proven = false)
     {
+        dataProven = proven;
         Site = site;
         this.log = log;
         this.ask = ask;
@@ -89,6 +93,7 @@ sealed class ServerSession : IDisposable
             _ => FtpDataConnectionType.AutoPassive,
         };
         config.ConnectTimeout = config.ReadTimeout = config.DataConnectionConnectTimeout = config.DataConnectionReadTimeout = Patience;
+        config.SocketKeepAlive = true;
         config.SelfConnectMode = FtpSelfConnectMode.Never; // reconnecting is ours to decide
         config.TimeConversion = FtpDate.ServerTime;
         config.LogDurations = false;
@@ -225,7 +230,7 @@ sealed class ServerSession : IDisposable
             if (item.Name is "." or ".." or "" || item.SubType is FtpObjectSubType.SelfDirectory or FtpObjectSubType.ParentDirectory) continue;
             var folder = item.Type != FtpObjectType.File; // a link is opened like a folder
             entries.Add(new Entry(item.Name, ServerPath.Join(here, item.Name), folder, folder ? 0 : Math.Max(0, item.Size),
-                LocalTime(item.RawModified, utc ? 0 : minutesAhead ?? 0), Permissions(item)));
+                LocalTime(item.RawModified, utc ? 0 : minutesAhead ?? 0), Permissions(item), item.Type == FtpObjectType.Link));
         }
         return new Listing(here, entries, null);
     }
@@ -355,6 +360,13 @@ sealed class ServerSession : IDisposable
 static class ServerPath
 {
     public static string Join(string folder, string name) => folder.TrimEnd('/') + "/" + name;
+
+    public static (string Folder, string Name) Split(string path)
+    {
+        path = Clean(path);
+        var at = path.LastIndexOf('/');
+        return (at <= 0 ? "/" : path[..at], path[(at + 1)..]);
+    }
 
     public static string Clean(string path)
     {

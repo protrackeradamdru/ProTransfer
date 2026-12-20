@@ -11,7 +11,11 @@ sealed class FilePanel : TableLayoutPanel
     readonly SmoothList list = new();
     readonly TotalsBar totals = new();
     readonly ImageList icons;
-    ToolStripButton? up, disconnect, stop, refresh;
+    ToolStripButton? up, disconnect, stop, refresh, pause, transfer;
+    ToolStripSplitButton? play;
+    readonly ContextMenuStrip menu = new() { Renderer = new FlatRenderer() };
+    readonly ToolStripMenuItem menuTransfer, menuQueue;
+    bool canTransfer, canStart, queueRunning;
 
     Listing? listing;
     string localPath = Folders.ThisPc, serverPath = "/";
@@ -27,6 +31,11 @@ sealed class FilePanel : TableLayoutPanel
     public event Action<ToolStripItemCollection>? ConnectMenuOpening;
     /// <summary>A login worked. Carries the site with anything learned on the way.</summary>
     public event Action<Site>? Connected;
+    /// <summary>The selected files are to be moved across. True starts straight away, false only queues them.</summary>
+    public event Action<bool>? TransferWanted;
+    public event Action? StartWanted, PauseWanted;
+    /// <summary>The folder, the side or the connection has changed.</summary>
+    public event Action? StateChanged;
 
     /// <param name="side">L or R, shown in the log so the two panels can be told apart.</param>
     public FilePanel(Func<int, int> scale, LogBox log, string side)
@@ -50,6 +59,11 @@ sealed class FilePanel : TableLayoutPanel
         list.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenFocused(); };
         list.KeyDown += ListKeyDown;
         list.ClientSizeChanged += (_, _) => FitNameColumn();
+        menuTransfer = new ToolStripMenuItem("Transfer", null, (_, _) => TransferWanted?.Invoke(true));
+        menuQueue = new ToolStripMenuItem("Queue", null, (_, _) => TransferWanted?.Invoke(false));
+        menu.Items.AddRange([menuTransfer, menuQueue]);
+        menu.Opening += (_, _) => menuTransfer.Enabled = menuQueue.Enabled = canTransfer && Selected().Count > 0;
+        list.ContextMenuStrip = menu;
 
         var pathRow = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 1 };
         pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -130,15 +144,20 @@ sealed class FilePanel : TableLayoutPanel
             };
             buttons.Items.Add(connect);
             buttons.Items.Add(disconnect = Button("Disconnect", Pictures.Disconnect(big), Disconnect));
-            buttons.Items.Add(stop = Button("Stop", Pictures.Stop(big), () => working?.Cancel()));
+            buttons.Items.Add(stop = Button("Stop", Pictures.Stop(big), () =>
+            {
+                working?.Cancel();
+                PauseWanted?.Invoke();
+            }));
         }
         else
         {
             buttons.Items.Add(new ToolStripLabel("Local Browser") { ForeColor = Color.Gray, Font = new Font("Segoe UI", 11), Padding = new Padding(0, 0, scale(8), 0) });
         }
-        buttons.Items.Add(Button("Pause", Pictures.Pause(big), null));
-        buttons.Items.Add(new ToolStripSplitButton(Pictures.Play(big)) { ToolTipText = "Start queue", Enabled = false });
-        buttons.Items.Add(Button("Transfer selected", Pictures.Transfer(big), null));
+        buttons.Items.Add(pause = Button("Pause queue", Pictures.Pause(big), () => PauseWanted?.Invoke()));
+        buttons.Items.Add(play = new ToolStripSplitButton(Pictures.Play(big)) { ToolTipText = "Start queue" });
+        play.ButtonClick += (_, _) => StartWanted?.Invoke();
+        buttons.Items.Add(transfer = Button("Transfer selected", Pictures.Transfer(big), () => TransferWanted?.Invoke(true)));
         buttons.Items.Add(refresh = Button("Refresh", Pictures.Refresh(big), Reload));
         var side = Button(server ? "Show my PC" : "Show a server", server ? Pictures.Globe(big) : Pictures.House(big), () => ShowSide(!serverSide));
         side.Checked = !server;
@@ -164,6 +183,7 @@ sealed class FilePanel : TableLayoutPanel
         pathBox.Text = "";
         totals.Set(server ? "0 Files, 0 Folders, 0 Total (0 bytes)" : "", PlaceName);
         UpdateButtons();
+        StateChanged?.Invoke();
         if (IsHandleCreated && (!server || session != null)) Open(CurrentPath);
     }
 
@@ -172,21 +192,52 @@ sealed class FilePanel : TableLayoutPanel
 
     void UpdateButtons()
     {
+        pause!.Enabled = queueRunning;
+        play!.Enabled = canStart;
+        transfer!.Enabled = canTransfer;
         var usable = !serverSide || session != null;
         pathBox.Enabled = up!.Enabled = refresh!.Enabled = usable;
         if (!serverSide) return;
         disconnect!.Enabled = session != null;
-        stop!.Enabled = working != null;
+        stop!.Enabled = working != null || queueRunning;
+    }
+
+    // ---- transfers ----
+
+    /// <summary>The connection being browsed, when this side shows a server.</summary>
+    public ServerSession? Session => serverSide ? session : null;
+    /// <summary>The session of this side whether or not it is on show.</summary>
+    public ServerSession? AnySession => session;
+    /// <summary>The folder on show, or null when there is nowhere to put a file.</summary>
+    public string? Folder => listing == null || listing.Path == Folders.ThisPc ? null : listing.Path;
+
+    public List<Entry> Selected() => list.SelectedIndices.Cast<int>().Select(EntryAt).OfType<Entry>().ToList();
+
+    public void SetTransferState(bool canTransfer, bool canStart, bool queueRunning)
+    {
+        if ((this.canTransfer, this.canStart, this.queueRunning) == (canTransfer, canStart, queueRunning)) return;
+        (this.canTransfer, this.canStart, this.queueRunning) = (canTransfer, canStart, queueRunning);
+        UpdateButtons();
+    }
+
+    /// <summary>Shows files that have just arrived in the folder on show, without reading it all again.</summary>
+    public void ShowArrivals(bool onServer, IEnumerable<(string Folder, Entry Entry)> arrivals)
+    {
+        if (onServer != serverSide || listing == null) return;
+        var comparison = serverSide ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var here = arrivals.Where(a => a.Folder.Equals(listing.Path, comparison)).Select(a => a.Entry).ToList();
+        if (here.Count == 0) return;
+        var names = here.Select(e => e.Name).ToHashSet(StringComparer.FromComparison(comparison));
+        var entries = listing.Entries.Where(e => !names.Contains(e.Name)).Concat(here.GroupBy(e => e.Name).Select(g => g.Last())).ToList();
+        Folders.Sort(entries, sortBy, descending);
+        var focus = PathAt(list.FocusedItem?.Index ?? -1);
+        var top = list.VirtualListSize > 0 ? list.TopItem?.Index ?? 0 : 0;
+        ShowListing(listing with { Entries = entries }, SelectedPaths(), focus, Math.Max(top, 1), keepSelection: true);
     }
 
     // ---- servers ----
 
-    void Log(string text, LogKind kind)
-    {
-        if (IsDisposed || !IsHandleCreated) return;
-        // Always queued, even from the window itself, so lines stay in the order they happened.
-        BeginInvoke(() => log.Write($"[{side}] {text}", kind));
-    }
+    void Log(string text, LogKind kind) => log.Write($"[{side}] {text}", kind);
 
     public async void Connect(Site site)
     {
@@ -273,6 +324,7 @@ sealed class FilePanel : TableLayoutPanel
         pathBox.Text = "";
         totals.Set("0 Files, 0 Folders, 0 Total (0 bytes)", PlaceName);
         UpdateButtons();
+        StateChanged?.Invoke();
     }
 
     /// <summary>Says goodbye to the server properly when the program closes, without making anyone wait long.</summary>
@@ -355,7 +407,9 @@ sealed class FilePanel : TableLayoutPanel
         var index = list.FocusedItem?.Index ?? -1;
         if (index < 0) return;
         if (HasParentRow && index == 0) { GoUp(); return; }
-        if (EntryAt(index) is { IsFolder: true } folder) Open(folder.FullPath);
+        if (EntryAt(index) is not Entry entry) return;
+        if (entry.IsFolder) Open(entry.FullPath);
+        else if (canTransfer) TransferWanted?.Invoke(true);
     }
 
     // ---- rows ----
@@ -378,7 +432,7 @@ sealed class FilePanel : TableLayoutPanel
         list.VirtualListSize = 0;
     }
 
-    void ShowListing(Listing found, HashSet<string> selected, string? focus, int top)
+    void ShowListing(Listing found, HashSet<string> selected, string? focus, int top, bool keepSelection = false)
     {
         list.BeginUpdate();
         ClearRows();
@@ -397,7 +451,7 @@ sealed class FilePanel : TableLayoutPanel
         if (count > 0)
         {
             if (top > 0 && top < count) list.TopItem = list.Items[top];
-            if (selected.Count == 0) list.SelectedIndices.Add(focusIndex);
+            if (selected.Count == 0 && !keepSelection) list.SelectedIndices.Add(focusIndex);
             list.FocusedItem = list.Items[focusIndex];
             if (top == 0) list.EnsureVisible(focusIndex);
         }
@@ -405,6 +459,7 @@ sealed class FilePanel : TableLayoutPanel
         FitNameColumn();
         list.Invalidate();
         totals.Set(Display.Totals(found), PlaceName);
+        StateChanged?.Invoke();
     }
 
     ListViewItem MakeRow(int index)

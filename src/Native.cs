@@ -43,6 +43,14 @@ static class Native
 
     public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, "Explorer", null);
 
+    /// <summary>Stops a control repainting while many changes are made to it.</summary>
+    public static void HoldDrawing(Control control, bool hold)
+    {
+        const int setRedraw = 0x0B;
+        SendMessageW(control.Handle, setRedraw, hold ? 0 : 1, IntPtr.Zero);
+        if (!hold) control.Invalidate();
+    }
+
     public static void ScrollToBottom(Control control)
     {
         const int verticalScroll = 0x115, toBottom = 7;

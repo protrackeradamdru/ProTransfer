@@ -36,8 +36,51 @@ sealed class FlatRenderer : ToolStripProfessionalRenderer
     }
 }
 
+/// <summary>The queue, bottom left.</summary>
+sealed class QueueList : SmoothList
+{
+    readonly TransferQueue queue;
+    int shownVersion = -1;
+
+    public QueueList(TransferQueue queue, Func<int, int> scale)
+    {
+        this.queue = queue;
+        Columns.Add("Name", scale(660));
+        SmallImageList = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(scale(16), scale(18)) };
+        SmallImageList.Images.Add(Pictures.QueueArrow(scale(16), scale(18), up: true));
+        SmallImageList.Images.Add(Pictures.QueueArrow(scale(16), scale(18), up: false));
+        RetrieveVirtualItem += (_, e) =>
+        {
+            var item = queue.At(e.ItemIndex); // it may have finished a moment ago
+            e.Item = new ListViewItem(item?.Source ?? "", item is { Upload: false } ? 1 : 0)
+            {
+                ForeColor = item?.State == ItemState.Failed ? Color.FromArgb(220, 0, 0) : Color.Black,
+            };
+        };
+        ClientSizeChanged += (_, _) => Columns[0].Width = Math.Max(scale(120), ClientSize.Width - scale(2));
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Delete || e.Modifiers != Keys.None) return;
+            queue.Remove(SelectedIndices.Cast<int>().ToList());
+            SelectedIndices.Clear();
+            UpdateNow();
+        };
+    }
+
+    public void UpdateNow()
+    {
+        var version = queue.Version;
+        if (version == shownVersion) return;
+        shownVersion = version;
+        var count = queue.Count;
+        if (count < VirtualListSize) SelectedIndices.Clear(); // places have moved, so an old selection means nothing
+        VirtualListSize = count;
+        Invalidate();
+    }
+}
+
 /// <summary>A list that does not flicker and looks like the ones in Windows.</summary>
-sealed class SmoothList : ListView
+class SmoothList : ListView
 {
     public SmoothList()
     {
@@ -103,27 +146,69 @@ sealed class LogBox : RichTextBox
         Margin = Padding.Empty;
     }
 
+    /// <summary>More than this at once could not be read anyway, so the middle is left out. Problems are always shown.</summary>
+    const int MostAtOnce = 400;
+
+    readonly List<(string Text, LogKind Kind)> pending = [];
+    readonly System.Windows.Forms.Timer beat = new() { Interval = 100 };
     int lineCount;
 
+    /// <summary>Can be called from anywhere. Lines are gathered and drawn together, so a busy log cannot hold up the window.</summary>
     public void Write(string text, LogKind kind)
     {
-        if (++lineCount > MostLines)
+        lock (pending) pending.Add(($"[{DateTime.Now:HH:mm:ss}] {text}", kind));
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        beat.Tick += (_, _) => Draw();
+        beat.Start();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) beat.Dispose();
+        base.Dispose(disposing);
+    }
+
+    void Draw()
+    {
+        List<(string Text, LogKind Kind)> lines;
+        lock (pending)
         {
-            lineCount -= MostLines / 5;
+            if (pending.Count == 0) return;
+            lines = [.. pending];
+            pending.Clear();
+        }
+        if (lines.Count > MostAtOnce) lines = lines.Where((line, i) => i >= lines.Count - MostAtOnce || line.Kind == LogKind.Problem).ToList();
+
+        Native.HoldDrawing(this, true);
+        if ((lineCount += lines.Count) > MostLines)
+        {
             Select(0, GetFirstCharIndexFromLine(MostLines / 5));
             ReadOnly = false;
             SelectedText = "";
             ReadOnly = true;
+            lineCount -= MostLines / 5;
         }
-        Select(TextLength, 0);
-        SelectionColor = kind switch
+        // Neighbouring lines of one colour go in together.
+        for (var from = 0; from < lines.Count;)
         {
-            LogKind.Reply => Color.FromArgb(0, 128, 0),
-            LogKind.Finished => Color.FromArgb(128, 0, 0),
-            LogKind.Problem => Color.FromArgb(220, 0, 0),
-            _ => Color.Black,
-        };
-        AppendText($"{(TextLength > 0 ? "\n" : "")}[{DateTime.Now:HH:mm:ss}] {text}");
+            var to = from;
+            while (to < lines.Count && lines[to].Kind == lines[from].Kind) to++;
+            Select(TextLength, 0);
+            SelectionColor = lines[from].Kind switch
+            {
+                LogKind.Reply => Color.FromArgb(0, 128, 0),
+                LogKind.Finished => Color.FromArgb(128, 0, 0),
+                LogKind.Problem => Color.FromArgb(220, 0, 0),
+                _ => Color.Black,
+            };
+            AppendText((TextLength > 0 ? "\n" : "") + string.Join('\n', lines.Skip(from).Take(to - from).Select(l => l.Text)));
+            from = to;
+        }
+        Native.HoldDrawing(this, false);
         Native.ScrollToBottom(this);
     }
 }
@@ -131,6 +216,22 @@ sealed class LogBox : RichTextBox
 /// <summary>The strip along the very bottom.</summary>
 sealed class BottomBar : TableLayoutPanel
 {
+    readonly TransferBar bar;
+    readonly Label percent = Cell(ContentAlignment.MiddleRight), elapsed = Cell(ContentAlignment.MiddleLeft),
+        remaining = Cell(ContentAlignment.MiddleLeft), queueTime = Cell(ContentAlignment.MiddleLeft);
+
+    /// <summary>Nothing running shows as all zeros.</summary>
+    public void Show(Progress now)
+    {
+        var share = now.Size > 0 ? (double)now.Done / now.Size : 0;
+        status.Text = now.Doing ?? "";
+        bar.Set(share, now.Running ? $"{Display.Size(now.Done)} ({Display.Size((long)now.Speed)}/s)" : "");
+        percent.Text = $"{(int)(share * 100)}%";
+        elapsed.Text = $"Elapsed: {Display.Time(now.Elapsed)}";
+        remaining.Text = now.Running && now.Remaining == null ? "Remaining: ??:??" : $"Remaining: {Display.Time(now.Remaining ?? TimeSpan.Zero)}";
+        queueTime.Text = now.Running && now.Queue == null ? "Queue: ??:??:??" : $"Queue: {Display.Time(now.Queue ?? TimeSpan.Zero, hours: true)}";
+    }
+
     readonly Label status = Cell(ContentAlignment.MiddleLeft);
 
     public BottomBar(Func<int, int> scale)
@@ -141,11 +242,12 @@ sealed class BottomBar : TableLayoutPanel
         RowCount = 1;
         RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Add(status, 0);
-        Add(new TransferBar { Dock = DockStyle.Fill, Margin = new Padding(scale(3)) }, scale(158));
-        Add(Cell(ContentAlignment.MiddleRight, "0%"), scale(46));
-        Add(Cell(ContentAlignment.MiddleLeft, "Elapsed: 00:00"), scale(112));
-        Add(Cell(ContentAlignment.MiddleLeft, "Remaining: 00:00"), scale(126));
-        Add(Cell(ContentAlignment.MiddleLeft, "Queue: 00:00:00"), scale(122));
+        Add(bar = new TransferBar { Dock = DockStyle.Fill, Margin = new Padding(scale(3)) }, scale(158));
+        Add(percent, scale(46));
+        Add(elapsed, scale(112));
+        Add(remaining, scale(126));
+        Add(queueTime, scale(122));
+        Show(default);
     }
 
     static Label Cell(ContentAlignment align, string text = "") =>
@@ -159,10 +261,23 @@ sealed class BottomBar : TableLayoutPanel
 
     sealed class TransferBar : Control
     {
+        double share;
+        string text = "";
+
+        public void Set(double newShare, string newText)
+        {
+            if (share == newShare && text == newText) return;
+            (share, text) = (Math.Clamp(newShare, 0, 1), newText);
+            Invalidate();
+        }
+
         public TransferBar() => SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(Color.White);
+            using (var fill = new SolidBrush(Color.FromArgb(150, 190, 60)))
+                e.Graphics.FillRectangle(fill, 1, 1, (int)((Width - 2) * share), Height - 2);
+            TextRenderer.DrawText(e.Graphics, text, Font, ClientRectangle, Color.Black, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             e.Graphics.DrawRectangle(SystemPens.ControlDark, 0, 0, Width - 1, Height - 1);
         }
     }

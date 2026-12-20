@@ -18,7 +18,7 @@ sealed class SiteManager : Form
     readonly TextBox notes = new() { Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true };
     readonly TextBox commands = new() { Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true, WordWrap = false };
     readonly ComboBox connection = Choice(ConnectionNames), login = Choice("Normal", "Anonymous"), timeZone = Choice();
-    readonly ComboBox encoding = Choice("Automatic", "UTF-8", "Western European"), dataMode = Choice("Automatic", "Passive", "Active");
+    readonly ComboBox encoding = Choice("Automatic", "UTF-8", "Western European"), dataMode = Choice("Automatic", "Passive", "Active"), whenExists = Choice("Ask", "Skip", "Overwrite", "Resume");
     readonly NumericUpDown port = Number(1, 65535), retryDelay = Number(1, 600), retryCount = Number(0, 999), threads = Number(1, 20);
     readonly CheckBox keepAlive = Tick("Send anti-idle keepalives"), siteIp = Tick("Use site IP for passive mode connections");
 
@@ -163,6 +163,8 @@ sealed class SiteManager : Form
         var transfer = Page("Transfer", S(130));
         Heading(transfer, "Transfers At Once");
         Row(transfer, "Threads:", WithUnit(threads, ""));
+        Heading(transfer, "When A File Already Exists");
+        Wide(transfer, whenExists);
 
         var ftp = Page("FTP", S(130));
         Heading(ftp, "Data Connection Mode");
@@ -406,6 +408,7 @@ sealed class SiteManager : Form
         commands.Text = site.CommandsAfterLogin;
         threads.Value = Math.Clamp(site.Threads, 1, 20);
         dataMode.SelectedIndex = (int)site.DataMode;
+        whenExists.SelectedIndex = (int)site.WhenExists;
         siteIp.Checked = site.UseSiteIpForPassive;
         lastConnection = site.Connection;
         passwordTyped = false;
@@ -436,6 +439,7 @@ sealed class SiteManager : Form
         CommandsAfterLogin = commands.Text,
         Threads = Typed(threads),
         DataMode = (DataMode)dataMode.SelectedIndex,
+        WhenExists = (WhenExists)whenExists.SelectedIndex,
         UseSiteIpForPassive = siteIp.Checked,
     };
 
