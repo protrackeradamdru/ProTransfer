@@ -19,6 +19,7 @@ sealed class MainForm : Form
         KeyPreview = true;
 
         log = new LogBox();
+        log.MouseDoubleClick += (_, _) => OpenLogWindow();
         left = new FilePanel(S, log, "L");
         right = new FilePanel(S, log, "R");
         active = left;
@@ -69,6 +70,20 @@ sealed class MainForm : Form
     readonly List<(bool OnServer, string Folder, Entry Entry)> arrivals = [];
     CancellationTokenSource? collecting;
     bool startWhenCollected;
+
+    LogWindow? logWindow;
+
+    void OpenLogWindow()
+    {
+        if (logWindow is { IsDisposed: false }) logWindow.Activate();
+        else
+        {
+            logWindow = new LogWindow(log, S);
+            logWindow.Location = new Point(Left + (Width - logWindow.Width) / 2, Top + (Height - logWindow.Height) / 2);
+            logWindow.Show(this);
+        }
+        log.Select(log.TextLength, 0); // the double click marks a word, which would stop the log following along
+    }
 
     /// <summary>Refreshes the queue, the bottom bar and the arrivals together, a few times a second however fast files go.</summary>
     void Beat()

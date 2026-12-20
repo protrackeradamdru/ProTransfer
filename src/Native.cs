@@ -38,17 +38,31 @@ static class Native
     [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr window, int message, IntPtr w, IntPtr l);
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     static extern IntPtr SendHeaderMessage(IntPtr window, int message, IntPtr w, ref HeaderItem item);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    static extern IntPtr SendScroll(IntPtr window, int message, IntPtr w, ref Point point);
+    [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr window, IntPtr area, IntPtr region, uint flags);
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     static extern int SetWindowTheme(IntPtr window, string app, string? ids);
 
     public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, "Explorer", null);
+
+    /// <summary>How far a text box has been scrolled, in pixels.</summary>
+    public static Point GetScroll(RichTextBox box)
+    {
+        var at = new Point();
+        SendScroll(box.Handle, 0x400 + 221, IntPtr.Zero, ref at);
+        return at;
+    }
+
+    public static void SetScroll(RichTextBox box, Point at) => SendScroll(box.Handle, 0x400 + 222, IntPtr.Zero, ref at);
 
     /// <summary>Stops a control repainting while many changes are made to it.</summary>
     public static void HoldDrawing(Control control, bool hold)
     {
         const int setRedraw = 0x0B;
         SendMessageW(control.Handle, setRedraw, hold ? 0 : 1, IntPtr.Zero);
-        if (!hold) control.Invalidate();
+        const uint all = 0x1 | 0x4 | 0x400; // the inside, its background, and the scroll bars round it
+        if (!hold) RedrawWindow(control.Handle, IntPtr.Zero, IntPtr.Zero, all);
     }
 
     public static void ScrollToBottom(Control control)

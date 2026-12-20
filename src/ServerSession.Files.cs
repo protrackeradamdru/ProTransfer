@@ -59,15 +59,17 @@ sealed partial class ServerSession
     /// <summary>Makes a folder, with any folders above it that are missing.</summary>
     public Task MakeFolder(string path, CancellationToken stop) => Use(async token =>
     {
-        if ((await client.Execute("CWD " + OneLine(path), token)).Success) return true;
-        var soFar = "";
-        FtpReply last = default;
-        foreach (var part in ServerPath.Clean(path).Split('/', StringSplitOptions.RemoveEmptyEntries))
+        // Look upwards for the first folder that exists, then make the missing ones on the way back down.
+        var missing = new Stack<string>();
+        for (string? at = ServerPath.Clean(path); at != null; at = ServerPath.Parent(at))
         {
-            soFar += "/" + part;
-            last = await client.Execute("MKD " + OneLine(soFar), token); // fails harmlessly for those already there
+            if ((await client.Execute("CWD " + OneLine(at), token)).Success) break;
+            missing.Push(at);
         }
-        if (!(await client.Execute("CWD " + OneLine(path), token)).Success) throw new ServerException($"The folder {path} could not be made: {last.Message}", lost: false);
+        if (missing.Count == 0) return true;
+        FtpReply last = default;
+        foreach (var folder in missing) last = await client.Execute("MKD " + folder, token);
+        if (!last.Success && !(await client.Execute("CWD " + OneLine(path), token)).Success) throw new ServerException($"The folder {path} could not be made: {last.Message}", lost: false);
         return true;
     }, stop);
 

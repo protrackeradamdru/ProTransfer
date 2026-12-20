@@ -45,19 +45,28 @@ sealed class QueueList : SmoothList
     public QueueList(TransferQueue queue, Func<int, int> scale)
     {
         this.queue = queue;
-        Columns.Add("Name", scale(660));
+        Columns.Add("Name");
+        Columns.Add("Target");
+        Columns.Add("Size", scale(80), HorizontalAlignment.Right);
+        Columns.Add("Remark");
         SmallImageList = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(scale(16), scale(18)) };
         SmallImageList.Images.Add(Pictures.QueueArrow(scale(16), scale(18), up: true));
         SmallImageList.Images.Add(Pictures.QueueArrow(scale(16), scale(18), up: false));
         RetrieveVirtualItem += (_, e) =>
         {
             var item = queue.At(e.ItemIndex); // it may have finished a moment ago
-            e.Item = new ListViewItem(item?.Source ?? "", item is { Upload: false } ? 1 : 0)
+            e.Item = new ListViewItem([item?.Source ?? "", item?.Target ?? "", item is { IsFolder: false } ? Display.Size(item.Size) : "", item?.Remark ?? ""], item is { Upload: false } ? 1 : 0)
             {
                 ForeColor = item?.State == ItemState.Failed ? Color.FromArgb(220, 0, 0) : Color.Black,
             };
         };
-        ClientSizeChanged += (_, _) => Columns[0].Width = Math.Max(scale(120), ClientSize.Width - scale(2));
+        ClientSizeChanged += (_, _) =>
+        {
+            var spare = Math.Max(scale(300), ClientSize.Width - Columns[2].Width - scale(2));
+            Columns[1].Width = spare * 36 / 100;
+            Columns[3].Width = spare * 24 / 100;
+            Columns[0].Width = spare - Columns[1].Width - Columns[3].Width;
+        };
         KeyDown += (_, e) =>
         {
             if (e.KeyCode != Keys.Delete || e.Modifiers != Keys.None) return;
@@ -166,6 +175,16 @@ sealed class LogBox : RichTextBox
         beat.Start();
     }
 
+    /// <summary>Starts with everything another log box holds.</summary>
+    public void CopyFrom(LogBox other)
+    {
+        Rtf = other.Rtf;
+        lineCount = other.lineCount;
+        Select(TextLength, 0);
+        Native.ScrollToBottom(this);
+        Native.SetScroll(this, new Point(0, Native.GetScroll(this).Y));
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing) beat.Dispose();
@@ -183,6 +202,22 @@ sealed class LogBox : RichTextBox
         }
         if (lines.Count > MostAtOnce) lines = lines.Where((line, i) => i >= lines.Count - MostAtOnce || line.Kind == LogKind.Problem).ToList();
 
+        Append(lines);
+        Drawn?.Invoke(lines);
+    }
+
+    /// <summary>Lines that were just drawn, for a second view of the same log.</summary>
+    public event Action<List<(string Text, LogKind Kind)>>? Drawn;
+
+    /// <summary>True when the newest line is in view.</summary>
+    bool AtEnd => TextLength == 0 || GetPositionFromCharIndex(TextLength).Y <= ClientSize.Height + Font.Height;
+
+    public void Append(List<(string Text, LogKind Kind)> lines)
+    {
+        // Anyone reading further up, or with text marked to copy, is left where they are.
+        var (markStart, markLength) = (SelectionStart, SelectionLength);
+        var before = Native.GetScroll(this);
+        var follow = AtEnd && markLength == 0;
         Native.HoldDrawing(this, true);
         if ((lineCount += lines.Count) > MostLines)
         {
@@ -208,8 +243,17 @@ sealed class LogBox : RichTextBox
             AppendText((TextLength > 0 ? "\n" : "") + string.Join('\n', lines.Skip(from).Take(to - from).Select(l => l.Text)));
             from = to;
         }
+        if (follow)
+        {
+            Native.ScrollToBottom(this);
+            Native.SetScroll(this, new Point(before.X, Native.GetScroll(this).Y)); // long lines must not drag the view sideways
+        }
+        else
+        {
+            Select(markStart, markLength);
+            Native.SetScroll(this, before);
+        }
         Native.HoldDrawing(this, false);
-        Native.ScrollToBottom(this);
     }
 }
 

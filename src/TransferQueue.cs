@@ -19,6 +19,11 @@ sealed class QueueItem
     /// <summary>Some of it has gone across, so it carries on from there without asking.</summary>
     public bool Started { get; set; }
 
+    /// <summary>Why it failed, when it did.</summary>
+    public string Problem { get; set; } = "";
+
+    public string Target => Upload ? RemotePath : LocalPath;
+    public string Remark => State == ItemState.Failed ? Problem : Upload ? $"Upload to {Site.Name}" : $"Download from {Site.Name}";
     public string Source => Upload ? LocalPath : RemotePath;
     public string Name => Upload ? Path.GetFileName(LocalPath) : ServerPath.Split(RemotePath).Name;
 }
@@ -167,6 +172,7 @@ sealed class TransferQueue
                 {
                     log($"{item.Name}: {e.Message.ReplaceLineEndings(" ")}", LogKind.Problem);
                     failed++;
+                    item.Problem = e.Message.ReplaceLineEndings(" ");
                     Finish(item, ItemState.Failed);
                     retried = false;
                 }
