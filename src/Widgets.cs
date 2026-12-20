@@ -153,6 +153,20 @@ sealed class LogBox : RichTextBox
         DetectUrls = false;
         HideSelection = false;
         Margin = Padding.Empty;
+
+        var copy = new ToolStripMenuItem("Copy", null, (_, _) => ToClipboard(SelectedText)) { ShortcutKeyDisplayString = "Ctrl+C" };
+        var copyAll = new ToolStripMenuItem("Copy All", null, (_, _) => ToClipboard(Text));
+        var menu = new ContextMenuStrip { Renderer = new FlatRenderer() };
+        menu.Items.AddRange([copy, copyAll]);
+        menu.Opening += (_, _) => (copy.Enabled, copyAll.Enabled) = (SelectionLength > 0, TextLength > 0);
+        ContextMenuStrip = menu;
+    }
+
+    /// <summary>As plain text, with line ends that Notepad and the like understand.</summary>
+    static void ToClipboard(string text)
+    {
+        try { if (text.Length > 0) Clipboard.SetText(text.ReplaceLineEndings("\r\n")); }
+        catch (System.Runtime.InteropServices.ExternalException) { } // another program is holding the clipboard
     }
 
     /// <summary>More than this at once could not be read anyway, so the middle is left out. Problems are always shown.</summary>
@@ -187,7 +201,11 @@ sealed class LogBox : RichTextBox
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) beat.Dispose();
+        if (disposing)
+        {
+            beat.Dispose();
+            ContextMenuStrip?.Dispose();
+        }
         base.Dispose(disposing);
     }
 
