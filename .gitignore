@@ -5,7 +5,7 @@ build-log.txt
 *.user
 
 # Never goes to GitHub: sites, server addresses, passwords
-sites*
+sites.json*
 *.secret
 *.log
 

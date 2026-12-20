@@ -4,6 +4,7 @@ sealed class MainForm : Form
 {
     readonly FilePanel left, right;
     readonly SplitContainer rows, top, bottom;
+    readonly SiteStore sites = new();
     FilePanel active;
 
     public MainForm()
@@ -42,6 +43,14 @@ sealed class MainForm : Form
         Controls.Add(menu);
         MainMenuStrip = menu;
         Activate(left);
+
+        if (sites.Load() is string problem) log.Write(problem, LogKind.Problem);
+    }
+
+    void OpenSiteManager()
+    {
+        using var window = new SiteManager(sites, S);
+        window.ShowDialog(this);
     }
 
     int S(int size) => (int)Math.Round(size * DeviceDpi / 96.0);
@@ -113,7 +122,7 @@ sealed class MainForm : Form
     {
         var menu = new MenuStrip { Renderer = new FlatRenderer(), Padding = new Padding(0, S(2), 0, S(2)) };
         Add("Session", Item("Connect"), Item("Disconnect"), new ToolStripSeparator(), Item("Exit", Close));
-        Add("Sites", Item("Site Manager"));
+        Add("Sites", Item("Site Manager", OpenSiteManager));
         Add("Options");
         Add("Queue", Item("Start"), Item("Pause"));
         Add("Commands");

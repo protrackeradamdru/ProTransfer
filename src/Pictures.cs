@@ -144,6 +144,22 @@ static class Pictures
         Fill(g, Blue, new(14, 2), new(24, 13), new(17, 13), new(17, 24), new(28, 24), new(28, 29), new(11, 29), new(11, 13), new(4, 13));
     });
 
+    public static Bitmap Monitor(int s) => Draw(s, g =>
+    {
+        Box(g, Grey, 2, 4, 28, 20);
+        Box(g, Color.FromArgb(110, 180, 235), 4.5f, 6.5f, 23, 15);
+        Box(g, Grey, 13, 24, 6, 3);
+        Box(g, Grey, 8, 26.5f, 16, 2.5f);
+    });
+
+    public static Bitmap Magnifier(int s) => Draw(s, g =>
+    {
+        using var ring = new Pen(Blue, 3.4f);
+        g.DrawEllipse(ring, 11, 4, 16, 16);
+        using var handle = Line(Blue, 5);
+        g.DrawLine(handle, 12, 19, 5, 26);
+    });
+
     public static Icon Window()
     {
         using var bitmap = Transfer(32);
