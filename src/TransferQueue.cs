@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace ProTransfer;
@@ -19,6 +20,10 @@ sealed class QueueItem
     /// <summary>Some of it has gone across, so it carries on from there without asking.</summary>
     public bool Started { get; set; }
 
+    /// <summary>How far it is, where this go began, and for how long it has been going.</summary>
+    public long Done, From;
+    public readonly Stopwatch Clock = new();
+
     /// <summary>Why it failed, when it did.</summary>
     public string Problem { get; set; } = "";
 
@@ -36,26 +41,28 @@ sealed record ExistsQuestion(string Name, bool Upload, long SourceSize, DateTime
 /// <param name="Choice">Null means stop the queue here.</param>
 sealed record ExistsAnswer(WhenExists? Choice, bool ForAll);
 
-/// <summary>A picture of how things stand, for the bar along the bottom.</summary>
+/// <summary>A picture of how things stand, for the bar along the bottom. With several files at once it is about all of them together.</summary>
 readonly record struct Progress(bool Running, string Doing, long Done, long Size, double Speed, TimeSpan Elapsed, TimeSpan? Remaining, TimeSpan? Queue);
 
-/// <summary>Works through the queue, one file at a time. No window code here, so it can be tested on its own.</summary>
+/// <summary>Works through the queue, with as many files at once as the site is set to. No window code here, so it can be tested on its own.</summary>
 sealed class TransferQueue
 {
     /// <summary>Counted as extra for every file, because starting each one takes time however small it is.</summary>
     const long PerFile = 100_000;
 
     readonly List<QueueItem> items = [];
-    readonly Func<Site, ServerSession> makeSession;
+    readonly Func<Site, int, ServerSession> makeSession;
+    readonly Func<Site, int> threadsFor;
     readonly Func<Site, ServerSession?> findOpenSession;
     readonly Action<string, LogKind> log;
     readonly Func<ExistsQuestion, ExistsAnswer> ask;
     CancellationTokenSource? running;
 
-    QueueItem? current;
-    long currentDone, currentFrom, weightDone, weightLeft;
-    double speed;
-    readonly Stopwatch currentClock = new(), runClock = new();
+    /// <summary>Replaced each time anything changes, so that whoever waits for news wakes up.</summary>
+    TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    long weightDone, weightLeft, sizeDone, sizeLeft;
+    bool several; // more than one file was on its way at once since the start
+    readonly Stopwatch runClock = new();
 
     /// <summary>A file or folder has arrived: on the server or not, the folder it is in, and how it looks there.</summary>
     public event Action<bool, string, Entry>? Arrived;
@@ -63,10 +70,13 @@ sealed class TransferQueue
     public int Version { get; private set; }
     public bool IsRunning => running != null;
 
+    /// <param name="makeSession">Gets the number of the connection, or 0 when there is only one.</param>
+    /// <param name="threadsFor">How many files at once this site is set to.</param>
     /// <param name="findOpenSession">The connection already used for browsing, for servers that allow only one.</param>
-    public TransferQueue(Func<Site, ServerSession> makeSession, Func<Site, ServerSession?> findOpenSession, Action<string, LogKind> log, Func<ExistsQuestion, ExistsAnswer> ask)
+    public TransferQueue(Func<Site, int, ServerSession> makeSession, Func<Site, int> threadsFor, Func<Site, ServerSession?> findOpenSession, Action<string, LogKind> log, Func<ExistsQuestion, ExistsAnswer> ask)
     {
         this.makeSession = makeSession;
+        this.threadsFor = threadsFor;
         this.findOpenSession = findOpenSession;
         this.log = log;
         this.ask = ask;
@@ -83,7 +93,8 @@ sealed class TransferQueue
         {
             items.AddRange(more);
             weightLeft += more.Sum(Weight);
-            Version++;
+            sizeLeft += more.Sum(i => i.Size);
+            Changed();
         }
     }
 
@@ -95,14 +106,27 @@ sealed class TransferQueue
             foreach (var place in places.OrderDescending())
             {
                 if (place >= items.Count || items[place].State == ItemState.Working) continue;
-                if (items[place].State == ItemState.Waiting) weightLeft -= Weight(items[place]);
+                if (items[place].State == ItemState.Waiting)
+                {
+                    weightLeft -= Weight(items[place]);
+                    sizeLeft -= items[place].Size;
+                }
                 items.RemoveAt(place);
             }
-            Version++;
+            Changed();
         }
     }
 
     static long Weight(QueueItem item) => item.Size + PerFile;
+
+    /// <summary>Only while holding the list.</summary>
+    void Changed()
+    {
+        Version++;
+        var news = changed;
+        changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        news.TrySetResult();
+    }
 
     // ---- running ----
 
@@ -115,102 +139,304 @@ sealed class TransferQueue
             if (running != null) return Task.CompletedTask;
             foreach (var item in items) item.State = ItemState.Waiting;
             if (items.Count == 0) return Task.CompletedTask;
-            weightDone = 0;
+            weightDone = sizeDone = 0;
             weightLeft = items.Sum(Weight);
-            Version++;
+            sizeLeft = items.Sum(i => i.Size);
+            several = false;
+            (speed, speedBytes, arrivedBytes) = (0, 0, 0);
+            speedClock.Restart();
+            Changed();
             mine = running = new CancellationTokenSource();
         }
         runClock.Restart();
         return Task.Run(() => Run(mine));
     }
 
-    /// <summary>Stops where it is. The file on its way carries on from there next time.</summary>
+    /// <summary>Stops where it is. Files on their way carry on from there next time.</summary>
     public void Pause() { lock (items) running?.Cancel(); }
+
+    /// <summary>What everyone working on one run of the queue shares.</summary>
+    sealed class Shift(CancellationTokenSource source)
+    {
+        public readonly CancellationToken Stop = source.Token;
+        public readonly SemaphoreSlim Asking = new(1, 1); // one question on the screen at a time
+        public WhenExists? RuleForAll;
+        public int Moved, Skipped, Failed;
+        /// <summary>The server cannot be reached any more, so there is no point in going on.</summary>
+        public bool Halted;
+        public void Cancel() => source.Cancel();
+    }
+
+    /// <summary>The connections to one server. Counts are only touched while holding the list.</summary>
+    sealed class Crew(Site site)
+    {
+        public readonly Site Site = site;
+        public readonly ConcurrentDictionary<string, SemaphoreSlim> Making = new();
+        public readonly ConcurrentDictionary<string, bool> Made = new();
+        public readonly SemaphoreSlim FirstLogin = new(1, 1);
+        /// <summary>At work, of which logged in, of which busy logging in as an extra.</summary>
+        public int Count, Connected, Joining;
+        /// <summary>Connections the server turned down or kept dropping.</summary>
+        public int Lost;
+        public bool Borrowed, TurnedDown;
+        public readonly SortedSet<int> FreeNumbers = [];
+        public int Highest;
+    }
 
     async Task Run(CancellationTokenSource mine)
     {
-        var stop = mine.Token;
-        ServerSession? link = null;
-        var borrowed = false;
-        WhenExists? ruleForAll = null;
-        var made = new HashSet<string>();
-        int moved = 0, skipped = 0, failed = 0;
-        var retried = false;
+        var shift = new Shift(mine);
         try
         {
-            while (Next() is QueueItem item)
+            while (true)
             {
-                stop.ThrowIfCancellationRequested();
-                try
-                {
-                    if (link == null || !link.IsConnected || link.Site.Id != item.Site.Id)
-                    {
-                        if (link != null && !borrowed) await link.Disconnect();
-                        made.Clear();
-                        (link, borrowed) = await Open(item.Site, stop);
-                    }
-                    var (went, rule) = await Process(item, link, made, ruleForAll ?? item.Site.WhenExists, stop);
-                    if (rule != null) ruleForAll = rule;
-                    if (went) moved++; else skipped++;
-                    Finish(item, ItemState.Waiting);
-                    retried = false;
-                }
-                catch (ServerException e) when (e.Lost && !retried)
-                {
-                    // One fresh login is tried. Anything more comes with a later piece.
-                    retried = true;
-                    log($"{item.Name}: {e.Message}. Trying once more", LogKind.Problem);
-                    lock (items) item.State = ItemState.Waiting;
-                }
-                catch (ServerException e) when (e.Lost)
-                {
-                    log($"{item.Name}: {e.Message}. The queue has stopped", LogKind.Problem);
-                    lock (items) item.State = ItemState.Waiting;
-                    return;
-                }
-                catch (Exception e) when (e is ServerException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
-                {
-                    log($"{item.Name}: {e.Message.ReplaceLineEndings(" ")}", LogKind.Problem);
-                    failed++;
-                    item.Problem = e.Message.ReplaceLineEndings(" ");
-                    Finish(item, ItemState.Failed);
-                    retried = false;
-                }
+                Site? site;
+                lock (items) site = items.Find(i => i.State == ItemState.Waiting)?.Site;
+                if (site == null) break;
+                await RunSite(new Crew(site), shift);
+                if (shift.Halted) return;
             }
-            var parts = new List<string> { $"{moved} done" };
-            if (skipped > 0) parts.Add($"{skipped} skipped");
-            if (failed > 0) parts.Add($"{failed} failed and left in the queue");
-            log("Queue finished: " + string.Join(", ", parts), failed > 0 ? LogKind.Problem : LogKind.Finished);
+            var parts = new List<string> { $"{shift.Moved} done" };
+            if (shift.Skipped > 0) parts.Add($"{shift.Skipped} skipped");
+            if (shift.Failed > 0) parts.Add($"{shift.Failed} failed and left in the queue");
+            log("Queue finished: " + string.Join(", ", parts), shift.Failed > 0 ? LogKind.Problem : LogKind.Finished);
         }
         catch (OperationCanceledException) { log("Queue paused", LogKind.Command); }
+        catch (Exception e) { log($"The queue has stopped: {e.Message.ReplaceLineEndings(" ")}", LogKind.Problem); }
         finally
         {
             lock (items)
             {
                 foreach (var item in items) if (item.State == ItemState.Working) item.State = ItemState.Waiting;
-                current = null;
                 running = null;
-                Version++;
+                Changed();
             }
-            currentClock.Stop();
             runClock.Stop();
-            if (link != null && !borrowed) await link.Disconnect();
             mine.Dispose();
         }
     }
 
-    QueueItem? Next()
+    /// <summary>Brings in as many connections as there is work for, and stays until all of them have finished.</summary>
+    async Task RunSite(Crew crew, Shift shift)
     {
-        lock (items)
+        var workers = new List<Task>();
+        try
         {
-            current = items.Find(i => i.State == ItemState.Waiting);
-            currentDone = currentFrom = 0;
-            speed = 0;
-            currentClock.Restart();
-            if (current != null) current.State = ItemState.Working;
-            Version++;
-            return current;
+            while (true)
+            {
+                Task news;
+                lock (items)
+                {
+                    news = changed.Task;
+                    var limit = crew.Borrowed ? 1 : Math.Max(1, threadsFor(crew.Site) - crew.Lost);
+                    var waiting = shift.Halted ? 0 : items.Where(i => i.State == ItemState.Waiting && i.Site.Id == crew.Site.Id).Take(limit).Count();
+                    var unoccupied = crew.Count - items.Where(i => i.State == ItemState.Working).Take(crew.Count).Count();
+                    // The first one goes ahead alone, to see whether the server can be reached at all.
+                    var wanted = crew.Connected == 0 ? Math.Min(waiting, 1) - crew.Count : Math.Min(limit - crew.Count, waiting - unoccupied);
+                    for (; wanted > 0; wanted--)
+                    {
+                        crew.Count++;
+                        if (crew.FreeNumbers.Count == 0) crew.FreeNumbers.Add(++crew.Highest);
+                        var number = crew.FreeNumbers.Min;
+                        crew.FreeNumbers.Remove(number);
+                        workers.Add(Task.Run(() => Work(crew, limit > 1 ? number : 0, number, shift)));
+                    }
+                    if (crew.Count == 0) break;
+                }
+                await news.WaitAsync(shift.Stop);
+            }
         }
+        finally { await Task.WhenAll(workers); } // every connection is finished with before the queue says so
+    }
+
+    /// <summary>One connection, taking one item after another.</summary>
+    async Task Work(Crew crew, int label, int number, Shift shift)
+    {
+        ServerSession? link = null;
+        bool borrowed = false, counted = false;
+        var drops = 0;
+        try
+        {
+            while (true)
+            {
+                var connected = link is { IsConnected: true };
+                if (!connected) Uncount();
+                QueueItem? item;
+                bool more;
+                Task news;
+                lock (items)
+                {
+                    news = changed.Task;
+                    if (shift.Halted || !items.Exists(i => i.State != ItemState.Failed && i.Site.Id == crew.Site.Id)) return;
+                    item = connected ? Take(crew.Site) : null;
+                    more = items.Exists(i => i.State == ItemState.Waiting && i.Site.Id == crew.Site.Id);
+                }
+                if (!connected && more)
+                {
+                    (link, borrowed) = await Join(crew, label, shift);
+                    if (link == null) return;
+                    counted = true;
+                    continue;
+                }
+                if (item == null)
+                {
+                    await news.WaitAsync(shift.Stop); // others are still busy, and may hand something back
+                    continue;
+                }
+                try
+                {
+                    var went = await Process(item, link!, crew, shift);
+                    if (went) Interlocked.Increment(ref shift.Moved); else Interlocked.Increment(ref shift.Skipped);
+                    Finish(item, ItemState.Waiting);
+                    drops = 0;
+                }
+                catch (ServerException e) when (e.Lost)
+                {
+                    Uncount();
+                    bool others;
+                    lock (items)
+                    {
+                        others = crew.Connected > 0;
+                        if (++drops > 1)
+                        {
+                            if (others) crew.Lost++;
+                            else shift.Halted = true;
+                        }
+                        item.State = ItemState.Waiting;
+                        Changed();
+                    }
+                    // One fresh login is tried. Anything more comes with a later piece.
+                    log($"{item.Name}: {e.Message}. " + (drops == 1 ? "Trying once more" : others ? "Going on with one connection fewer" : "The queue has stopped"), LogKind.Problem);
+                    if (drops > 1) return;
+                }
+                catch (Exception e) when (e is ServerException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+                {
+                    log($"{item.Name}: {e.Message.ReplaceLineEndings(" ")}", LogKind.Problem);
+                    Interlocked.Increment(ref shift.Failed);
+                    item.Problem = e.Message.ReplaceLineEndings(" ");
+                    Finish(item, ItemState.Failed);
+                    drops = 0;
+                }
+            }
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            shift.Cancel(); // nobody foresaw this one, so nothing carries on behind its back
+            throw;
+        }
+        finally
+        {
+            Uncount();
+            lock (items)
+            {
+                crew.Count--;
+                crew.FreeNumbers.Add(number);
+                Changed();
+            }
+            if (link != null && !borrowed) await link.Disconnect();
+        }
+
+        void Uncount()
+        {
+            if (!counted) return;
+            counted = false;
+            lock (items)
+            {
+                crew.Connected--;
+                if (borrowed) crew.Borrowed = false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Logs in. Null means this connection is not to be: the server allows no more of them, or cannot be reached at all.
+    /// </summary>
+    async Task<(ServerSession?, bool Borrowed)> Join(Crew crew, int label, Shift shift)
+    {
+        await crew.FirstLogin.WaitAsync(shift.Stop);
+        var holding = true;
+        try
+        {
+            bool extra;
+            lock (items)
+            {
+                if (shift.Halted || crew.Borrowed) return default;
+                extra = crew.Connected > 0;
+                if (extra) crew.Joining++;
+            }
+            if (extra)
+            {
+                // Extra ones can log in side by side. One that is turned down is simply done without.
+                crew.FirstLogin.Release();
+                holding = false;
+                var fresh = makeSession(crew.Site, label);
+                try
+                {
+                    await fresh.Connect(shift.Stop);
+                    Settled(true);
+                    return (fresh, false);
+                }
+                catch (Exception e)
+                {
+                    fresh.Dispose();
+                    Settled(false);
+                    if (e is ServerException) return default;
+                    throw;
+                }
+            }
+            for (var again = false; ; again = true)
+            {
+                try
+                {
+                    var (link, borrowed) = await Open(crew.Site, label, shift.Stop);
+                    lock (items)
+                    {
+                        crew.Connected++;
+                        crew.Borrowed = borrowed;
+                        Changed();
+                    }
+                    return (link, borrowed);
+                }
+                catch (ServerException e)
+                {
+                    log($"{e.Message}. {(again ? "The queue has stopped" : "Trying once more")}", LogKind.Problem);
+                    if (!again) continue;
+                    lock (items) shift.Halted = true;
+                    return default;
+                }
+            }
+        }
+        finally { if (holding) crew.FirstLogin.Release(); }
+
+        void Settled(bool joined)
+        {
+            var say = 0;
+            lock (items)
+            {
+                crew.Joining--;
+                if (joined) crew.Connected++;
+                else (crew.Lost, crew.TurnedDown) = (crew.Lost + 1, true);
+                if (crew.Joining == 0 && crew.TurnedDown) (say, crew.TurnedDown) = (crew.Connected, false);
+                Changed();
+            }
+            if (say > 0 && !shift.Stop.IsCancellationRequested) log($"The server does not allow more connections, so {say} {(say == 1 ? "is" : "are")} used", LogKind.Command);
+        }
+    }
+
+    /// <summary>The next one that can go now. Only while holding the list.</summary>
+    QueueItem? Take(Site site)
+    {
+        var busy = items.Where(i => i.State == ItemState.Working).ToList();
+        // Never two at once on the same file, at either end. The second one waits for the first.
+        var item = items.Find(i => i.State == ItemState.Waiting && i.Site.Id == site.Id && !busy.Exists(b =>
+            b.LocalPath.Equals(i.LocalPath, StringComparison.OrdinalIgnoreCase) || b.RemotePath.Equals(i.RemotePath, StringComparison.OrdinalIgnoreCase)));
+        if (item == null) return null;
+        item.State = ItemState.Working;
+        item.Done = item.From = 0;
+        item.Clock.Restart();
+        if (busy.Count > 0) several = true;
+        Changed();
+        return item;
     }
 
     void Finish(QueueItem item, ItemState state)
@@ -219,16 +445,18 @@ sealed class TransferQueue
         {
             weightDone += Weight(item);
             weightLeft -= Weight(item);
+            sizeDone += item.Size;
+            sizeLeft -= item.Size;
             if (state == ItemState.Failed) item.State = state;
             else items.Remove(item);
-            Version++;
+            Changed();
         }
     }
 
     /// <summary>A login of its own, so folders can still be browsed meanwhile. Some servers allow only one, and then it is shared.</summary>
-    async Task<(ServerSession, bool Borrowed)> Open(Site site, CancellationToken stop)
+    async Task<(ServerSession, bool Borrowed)> Open(Site site, int label, CancellationToken stop)
     {
-        var fresh = makeSession(site);
+        var fresh = makeSession(site, label);
         try
         {
             await fresh.Connect(stop);
@@ -245,15 +473,16 @@ sealed class TransferQueue
 
     // ---- one item ----
 
-    /// <returns>Whether anything went across, and a choice to use for the rest of the queue.</returns>
-    async Task<(bool Went, WhenExists? ForAll)> Process(QueueItem item, ServerSession link, HashSet<string> made, WhenExists rule, CancellationToken stop)
+    /// <returns>Whether anything went across.</returns>
+    async Task<bool> Process(QueueItem item, ServerSession link, Crew crew, Shift shift)
     {
+        var stop = shift.Stop;
         if (item.IsFolder)
         {
-            await EnsureFolder(item, item.Upload ? item.RemotePath : item.LocalPath, link, made, stop);
-            return (true, null);
+            await EnsureFolder(item, item.Upload ? item.RemotePath : item.LocalPath, link, crew, stop);
+            return true;
         }
-        await EnsureFolder(item, item.Upload ? ServerPath.Split(item.RemotePath).Folder : Path.GetDirectoryName(item.LocalPath)!, link, made, stop);
+        await EnsureFolder(item, item.Upload ? ServerPath.Split(item.RemotePath).Folder : Path.GetDirectoryName(item.LocalPath)!, link, crew, stop);
 
         long size;
         DateTime? date;
@@ -274,48 +503,69 @@ sealed class TransferQueue
         }
         Resize(item, size);
 
-        WhenExists? forAll = null;
         long start = 0;
         if (there is long target)
         {
             if (item.Started && target <= size) start = target; // ours, from before
             else
             {
-                var choice = rule;
-                if (choice == WhenExists.Resume && target > size) choice = WhenExists.Ask; // nothing to carry on from
+                var choice = Rule();
                 if (choice == WhenExists.Ask)
                 {
                     var targetDate = item.Upload ? await link.DateOf(item.RemotePath, stop) : File.GetLastWriteTimeUtc(item.LocalPath);
-                    currentClock.Stop();
-                    runClock.Stop();
-                    var answer = ask(new ExistsQuestion(item.Name, item.Upload, size, date, target, targetDate));
-                    currentClock.Start();
-                    runClock.Start();
-                    if (answer.Choice is not WhenExists chosen) throw new OperationCanceledException();
-                    choice = chosen;
-                    if (answer.ForAll) forAll = chosen;
+                    await shift.Asking.WaitAsync(stop);
+                    try
+                    {
+                        choice = Rule(); // an answer for all of them may have been given meanwhile
+                        if (choice == WhenExists.Ask) choice = Ask(new ExistsQuestion(item.Name, item.Upload, size, date, target, targetDate));
+                    }
+                    finally { shift.Asking.Release(); }
                 }
                 if (choice == WhenExists.Skip || (choice == WhenExists.Resume && target == size))
                 {
                     if (target == size) log($"Skipped: {item.Name} is already there", LogKind.Command);
                     else log($"Skipped: {item.Name}. The sizes differ: {Display.Size(size)} here to copy, {Display.Size(target)} already there", LogKind.Problem);
-                    return (false, forAll);
+                    return false;
                 }
                 if (choice == WhenExists.Resume) start = target;
             }
+
+            WhenExists Rule()
+            {
+                var rule = shift.RuleForAll ?? item.Site.WhenExists;
+                return rule == WhenExists.Resume && target > size ? WhenExists.Ask : rule; // nothing to carry on from
+            }
         }
 
-        lock (items) { currentDone = currentFrom = start; speed = 0; currentClock.Restart(); }
+        WhenExists Ask(ExistsQuestion question)
+        {
+            bool alone;
+            lock (items) alone = items.Count(i => i.State == ItemState.Working) == 1;
+            item.Clock.Stop();
+            if (alone) runClock.Stop();
+            var answer = ask(question);
+            item.Clock.Start();
+            runClock.Start();
+            if (answer.Choice is not WhenExists chosen)
+            {
+                shift.Cancel();
+                throw new OperationCanceledException();
+            }
+            if (answer.ForAll) shift.RuleForAll = chosen;
+            return chosen;
+        }
+
+        Begin(start);
         var wholeAlready = item.Started && there == size;
         if (!wholeAlready)
         {
             item.Started = true;
             long done;
             try { done = await Move(start); }
-            catch (ServerException e) when (!e.Lost && start > 0 && currentDone == start)
+            catch (ServerException e) when (!e.Lost && start > 0 && item.Done == start)
             {
                 log("This server does not allow carrying on part way, so the whole file is sent again", LogKind.Command);
-                lock (items) { start = currentDone = currentFrom = 0; currentClock.Restart(); }
+                Begin(start = 0);
                 done = await Move(0);
             }
 
@@ -323,15 +573,21 @@ sealed class TransferQueue
                 item.Upload ? await link.SizeOf(item.RemotePath, stop) : new FileInfo(item.LocalPath).Length);
 
             Task<long> Move(long from) => item.Upload
-                ? link.Upload(item.LocalPath, item.RemotePath, from, Reporter(), stop)
-                : link.Download(item.RemotePath, item.LocalPath, from, Reporter(), stop);
+                ? link.Upload(item.LocalPath, item.RemotePath, from, Report, stop)
+                : link.Download(item.RemotePath, item.LocalPath, from, Report, stop);
+
+            void Report(long now)
+            {
+                Interlocked.Add(ref arrivedBytes, now - item.Done);
+                item.Done = now;
+            }
 
             // The same file must now be at both ends.
             var (expected, arrived) = await Measure();
             if (arrived != expected && start > 0)
             {
                 log($"{item.Name} does not add up after carrying on, so the whole file is sent again", LogKind.Command);
-                lock (items) { start = currentDone = currentFrom = 0; currentClock.Restart(); }
+                Begin(start = 0);
                 done = await Move(0);
                 (expected, arrived) = await Measure();
             }
@@ -341,7 +597,7 @@ sealed class TransferQueue
                 throw new IOException($"The size is wrong after the transfer: {expected} bytes expected, {arrived ?? 0} arrived");
             }
         }
-        var time = currentClock.Elapsed;
+        var time = item.Clock.Elapsed;
 
         if (date is DateTime keep)
         {
@@ -356,18 +612,31 @@ sealed class TransferQueue
         var folder = item.Upload ? ServerPath.Split(item.RemotePath).Folder : Path.GetDirectoryName(item.LocalPath)!;
         Arrived?.Invoke(item.Upload, folder, new Entry(item.Upload ? ServerPath.Split(item.RemotePath).Name : Path.GetFileName(item.LocalPath),
             item.Upload ? item.RemotePath : item.LocalPath, false, size, date?.ToLocalTime()));
-        return (true, forAll);
+        return true;
+
+        void Begin(long from)
+        {
+            lock (items)
+            {
+                item.Done = item.From = from;
+                item.Clock.Restart();
+            }
+        }
     }
 
-    async Task EnsureFolder(QueueItem item, string folder, ServerSession link, HashSet<string> made, CancellationToken stop)
+    async Task EnsureFolder(QueueItem item, string folder, ServerSession link, Crew crew, CancellationToken stop)
     {
-        if (folder == item.BaseFolder || !made.Add(folder)) return;
-        if (!item.Upload) Directory.CreateDirectory(folder);
-        else
+        if (folder == item.BaseFolder || crew.Made.ContainsKey(folder)) return;
+        var gate = crew.Making.GetOrAdd(folder, _ => new SemaphoreSlim(1, 1)); // several files may need it at the same moment
+        await gate.WaitAsync(stop);
+        try
         {
-            try { await link.MakeFolder(folder, stop); }
-            catch { made.Remove(folder); throw; }
+            if (crew.Made.ContainsKey(folder)) return;
+            if (item.Upload) await link.MakeFolder(folder, stop);
+            else Directory.CreateDirectory(folder);
+            crew.Made[folder] = true;
         }
+        finally { gate.Release(); }
         // Only the folder right below the one on show is news to the panel.
         var parent = item.Upload ? ServerPath.Split(folder).Folder : Path.GetDirectoryName(folder);
         if (parent == item.BaseFolder)
@@ -379,44 +648,63 @@ sealed class TransferQueue
         lock (items)
         {
             weightLeft += size - item.Size;
+            sizeLeft += size - item.Size;
             item.Size = size;
         }
     }
 
-    /// <summary>Takes the running byte count and works out a steady speed from the last few moments.</summary>
-    Action<long> Reporter()
+    long arrivedBytes, speedBytes;
+    double speed;
+    readonly Stopwatch speedClock = new();
+
+    /// <summary>Everything going across together, smoothed over the last few moments. Only while holding the list.</summary>
+    double Speed()
     {
-        var clock = Stopwatch.StartNew();
-        long lastBytes = currentDone;
-        return done =>
+        var seconds = speedClock.Elapsed.TotalSeconds;
+        if (seconds >= 0.5)
         {
-            currentDone = done;
-            var seconds = clock.Elapsed.TotalSeconds;
-            if (seconds < 0.5) return;
-            var now = (done - lastBytes) / seconds;
+            var bytes = Interlocked.Read(ref arrivedBytes);
+            var now = Math.Max(0, bytes - speedBytes) / seconds;
             speed = speed == 0 ? now : speed * 0.7 + now * 0.3;
-            lastBytes = done;
-            clock.Restart();
-        };
+            speedBytes = bytes;
+            speedClock.Restart();
+        }
+        return speed;
     }
 
     public Progress Snapshot()
     {
         lock (items)
         {
-            if (current is not QueueItem item) return default;
-            var elapsed = currentClock.Elapsed;
-            var done = Math.Min(currentDone, item.Size);
-            var rate = speed > 0 ? speed : elapsed.TotalSeconds > 0.2 ? (done - currentFrom) / elapsed.TotalSeconds : 0;
-            TimeSpan? remaining = rate > 1 ? TimeSpan.FromSeconds((item.Size - done) / rate) : null;
+            if (running == null) return default;
+            var busy = items.Where(i => i.State == ItemState.Working).ToList();
+            if (busy.Count == 0 && !several) return default;
+            var rate = Speed();
+            long here = busy.Sum(i => Math.Min(i.Done, i.Size)), begun = busy.Sum(i => i.From);
 
-            double through = weightDone + (done - currentFrom), left = Math.Max(0, weightLeft - done);
-            TimeSpan? queue = through > PerFile && runClock.Elapsed.TotalSeconds > 1 ? TimeSpan.FromSeconds(Math.Min(runClock.Elapsed.TotalSeconds * left / through, 3.6e6)) : null;
-            var last = weightLeft <= Weight(item);
-            if (remaining is TimeSpan r && (last || queue == null || queue < r)) queue = r;
-            var doing = item.IsFolder ? $"Making folder {item.Name}" : $"{(item.Upload ? "Sending" : "Fetching")} {item.Name}";
-            return new Progress(running != null, doing, done, item.Size, rate, elapsed, remaining, queue);
+            double through = weightDone + (here - begun), left = Math.Max(0, weightLeft - here), time = runClock.Elapsed.TotalSeconds;
+            TimeSpan? queue = through > PerFile && time > 1 ? TimeSpan.FromSeconds(Math.Min(time * left / through, 3.6e6)) : null;
+
+            if (several)
+            {
+                var doing = busy.Count switch
+                {
+                    0 => "",
+                    1 => Doing(busy[0]),
+                    _ => $"{(busy.TrueForAll(i => i.Upload) ? "Sending" : busy.TrueForAll(i => !i.Upload) ? "Fetching" : "Transferring")} {busy.Count} at once",
+                };
+                return new Progress(true, doing, sizeDone + here, sizeDone + sizeLeft, rate, runClock.Elapsed, queue, queue);
+            }
+
+            var item = busy[0];
+            var elapsed = item.Clock.Elapsed;
+            if (rate < 1 && elapsed.TotalSeconds > 0.2) rate = (here - begun) / elapsed.TotalSeconds;
+            TimeSpan? remaining = rate > 1 ? TimeSpan.FromSeconds((item.Size - here) / rate) : null;
+            if (remaining is TimeSpan r && (weightLeft <= Weight(item) || queue == null || queue < r)) queue = r;
+            return new Progress(true, Doing(item), here, item.Size, rate, elapsed, remaining, queue);
         }
+
+        static string Doing(QueueItem item) => item.IsFolder ? $"Making folder {item.Name}" : $"{(item.Upload ? "Sending" : "Fetching")} {item.Name}";
     }
 }
 

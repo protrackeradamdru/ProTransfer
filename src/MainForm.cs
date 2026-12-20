@@ -36,6 +36,7 @@ sealed class MainForm : Form
         }
 
         queue = new TransferQueue(MakeTransferSession,
+            site => (sites.Find(site.Id) ?? site).Threads, // as set now, also when that was changed after connecting
             site => new[] { left, right }.Select(p => p.AnySession).FirstOrDefault(s => s?.Site.Id == site.Id), log.Write,
             question => IsHandleCreated ? Invoke(() => ExistsWindow.Ask(this, question)) : new ExistsAnswer(null, false));
         queue.Arrived += (onServer, folder, entry) => { lock (arrivals) arrivals.Add((onServer, folder, entry)); };
@@ -125,8 +126,8 @@ sealed class MainForm : Form
     }
 
     /// <summary>Only for a server already logged in to, so anything new about its certificate is refused rather than asked.</summary>
-    ServerSession MakeTransferSession(Site site) =>
-        new(site, Secret.Decrypt(site.EncryptedPassword) ?? "", (text, kind) => log.Write($"[Q] {text}", kind), _ => CertificateAnswer.Refuse, proven: true);
+    ServerSession MakeTransferSession(Site site, int number) =>
+        new(site, Secret.Decrypt(site.EncryptedPassword) ?? "", (text, kind) => log.Write($"[Q{(number > 0 ? number : "")}] {text}", kind), _ => CertificateAnswer.Refuse, proven: true);
 
     async void Transfer(FilePanel from, bool startNow)
     {

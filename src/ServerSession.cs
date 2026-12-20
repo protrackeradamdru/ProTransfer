@@ -322,7 +322,10 @@ sealed partial class ServerSession : IDisposable
                 case AuthenticationException:
                 case IOException when Site.Connection != ConnectionType.Ftp && !wasSecure: // old servers often just hang up
                     return "A safe connection could not be made. ProTransfer only uses TLS 1.2 and 1.3";
-                case IOException: return "The connection was lost";
+                case IOException:
+                case SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted or SocketError.Shutdown }:
+                case FtpException when inner.Message.Contains("SelfConnectMode"): // the toolkit found it gone, and may not reconnect by itself
+                    return "The connection was lost";
             }
         }
         var message = e is FtpCommandException ? e.Message[(e.Message.IndexOf("Message: ") is >= 0 and var at ? at + 9 : 0)..] : e.Message;

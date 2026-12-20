@@ -1,9 +1,10 @@
-// Runs against a practice server. Usage: net <address> <port> <type> list [folder] | transfer <work folder>
+// Runs against a practice server. Usage: net <address> <port> <type> list [folder] | transfer <work folder> [files at once]
+//        many <work folder> <files at once> <connections the server allows>
 using System.Security.Cryptography;
 using ProTransfer;
 
 var site = new Site { Name = "Practice", Address = args[0], Port = int.Parse(args[1]), Connection = Enum.Parse<ConnectionType>(args[2]), UserName = "tester" };
-var quiet = args[3] == "transfer";
+var quiet = args[3] != "list";
 void Log(string text, LogKind kind) { if (!quiet || kind is LogKind.Problem or LogKind.Finished) Console.WriteLine($"  {kind,-8} {text}"); }
 ServerSession Make(Site s, bool proven = false) => new(s, "practice", Log, _ => CertificateAnswer.TrustAlways, proven);
 
@@ -24,12 +25,13 @@ try
             catch (ServerException e) { Console.WriteLine($"SAID: {e.Message} (lost={e.Lost}, connected={session.IsConnected})"); }
         }
     }
-    else await Transfers(args[4]);
+    else if (args[3] == "many") await Many(args[4], int.Parse(args[5]), int.Parse(args[6]));
+    else await Transfers(args[4], args.Length > 5 ? int.Parse(args[5]) : 1);
     await session.Disconnect();
 }
 catch (ServerException e) { Console.WriteLine($"FAILED: {e.Message}"); }
 
-async Task Transfers(string work)
+async Task Transfers(string work, int threads)
 {
     await session.List("", default);
     var known = session.SiteForMore;
@@ -58,7 +60,7 @@ async Task Transfers(string work)
     WhenExists? reply = WhenExists.Overwrite;
     var forAll = false;
     TransferQueue queue = null!;
-    queue = new TransferQueue(s => Make(s, proven: true), s => session, Log, q => { asked++; return new ExistsAnswer(reply, forAll); });
+    queue = new TransferQueue((s, _) => Make(s, proven: true), _ => threads, s => session, Log, q => { asked++; return new ExistsAnswer(reply, forAll); });
 
     var remote = $"/test-{Guid.NewGuid():N}"[..14];
     await session.MakeFolder(remote, default);
@@ -147,4 +149,143 @@ async Task Transfers(string work)
     Check($"deletes a full folder tree {string.Join("; ", left)}", left.Count == 0 && !(await Names("/")).Contains(whole.Name));
     Check("a link inside it was not followed", File.Exists("/home/tester/precious/keep me.txt"));
     Check("names from a server cannot escape", Collector.SafeName("../../x") == ".._.._x" && Collector.SafeName("..") == "_" && Collector.SafeName("con.txt") == "_con.txt" && Collector.SafeName("a:b?") == "a_b_");
+}
+
+async Task Many(string work, int threads, int allowed)
+{
+    void Check(string what, bool good) => Console.WriteLine($"{(good ? "PASS" : "**** FAIL")} {what}");
+    await session.List("", default);
+    var known = session.SiteForMore;
+    var (source, back) = (Path.Combine(work, "source"), Path.Combine(work, "back"));
+    foreach (var d in new[] { source, back }) { if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); }
+    var random = new Random(5);
+    foreach (var (folder, count, size) in new[] { ("a", 300, 4000), ("a/b/c", 100, 50_000), ("films", 14, 12_000_000) })
+    {
+        Directory.CreateDirectory(Path.Combine(source, "all", folder));
+        for (var i = 0; i < count; i++)
+        {
+            var bytes = new byte[size + i];
+            random.NextBytes(bytes);
+            var path = Path.Combine(source, "all", folder, $"f{i:000}.bin");
+            File.WriteAllBytes(path, bytes);
+            File.SetLastWriteTimeUtc(path, new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc));
+        }
+    }
+    int asking = 0, asked = 0, together = 0;
+    var answer = new ExistsAnswer(WhenExists.Overwrite, true);
+    var arrived = new System.Collections.Concurrent.ConcurrentBag<string>();
+    var queue = new TransferQueue((s, _) => Make(s, proven: true), _ => threads, _ => session, Log, _ =>
+    {
+        if (Interlocked.Increment(ref asking) > 1) Interlocked.Increment(ref together);
+        Interlocked.Increment(ref asked);
+        Thread.Sleep(150);
+        Interlocked.Decrement(ref asking);
+        return answer;
+    });
+    queue.Arrived += (_, folder, entry) => arrived.Add(entry.FullPath);
+    int Working() { var n = 0; for (var i = 0; i < Math.Min(queue.Count, 60); i++) if (queue.At(i)?.State == ItemState.Working) n++; return n; }
+    async Task<(int Most, bool Sane, double Seconds)> Watch(Func<bool>? enough = null)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var run = queue.Start();
+        var (most, sane) = (0, true);
+        while (!run.IsCompleted)
+        {
+            most = Math.Max(most, Working());
+            var p = queue.Snapshot();
+            sane &= p.Done >= 0 && p.Done <= p.Size && p.Speed >= 0;
+            if (enough?.Invoke() == true) { queue.Pause(); break; }
+            await Task.Delay(2);
+        }
+        var late = await Task.WhenAny(run, Task.Delay(60000)) != run;
+        if (late) Console.WriteLine("**** FAIL it never came back");
+        return (most, sane, clock.Elapsed.TotalSeconds);
+    }
+    string Same(string where)
+    {
+        var names = Directory.GetFiles(source, "*", SearchOption.AllDirectories);
+        foreach (var f in names)
+        {
+            var g = Path.Combine(where, Path.GetRelativePath(source, f));
+            if (!File.Exists(g)) return "missing " + g;
+            if (!SHA256.HashData(File.ReadAllBytes(f)).SequenceEqual(SHA256.HashData(File.ReadAllBytes(g)))) return "differs " + g;
+            if (File.GetLastWriteTimeUtc(f) != File.GetLastWriteTimeUtc(g)) return "date " + g;
+        }
+        return Directory.GetFiles(where, "*", SearchOption.AllDirectories).Length == names.Length ? "" : "extra files";
+    }
+    var remote = $"/many-{Guid.NewGuid():N}"[..14];
+    await session.MakeFolder(remote, default);
+    Task Up() => Collector.Uploads(Folders.Read(source).Entries, source, remote, known, queue.Add, Log, default);
+    async Task Down() => await Collector.Downloads((await session.List(remote, default)).Entries, back, remote, session, queue.Add, Log, default);
+
+    var expected = Math.Min(threads, Math.Max(1, allowed - 1)); // browsing holds one
+    await Up();
+    var up = await Watch();
+    Check($"sent {414} files, {up.Most} at once (expected {expected}), {up.Seconds:0.0} s, numbers sane {up.Sane}", queue.Count == 0 && up.Most == expected && up.Sane);
+    Check("only the top folder was announced, once", arrived.Count(a => a == remote + "/all") == 1);
+    await Down();
+    var down = await Watch();
+    var wrong = Same(back);
+    Check($"fetched them, {down.Most} at once, {down.Seconds:0.0} s, all identical {wrong}", queue.Count == 0 && down.Most == expected && down.Sane && wrong == "");
+    Check("browsing still works", (await session.List(remote + "/all", default)).Entries.Count == 2);
+
+    // files already there: one question at a time, and one only when the answer is for all
+    answer = new ExistsAnswer(WhenExists.Skip, true);
+    await Up();
+    await Watch();
+    Check($"asked {asked} time(s), never two together", asked == 1 && together == 0 && queue.Count == 0);
+
+    // the same file queued four times over
+    asked = 0;
+    answer = new ExistsAnswer(WhenExists.Overwrite, true);
+    var film = Path.Combine(source, "all", "films", "f001.bin");
+    queue.Add([.. Enumerable.Range(0, 4).Select(_ => new QueueItem { Upload = true, LocalPath = film, RemotePath = remote + "/twice.bin", Site = known, BaseFolder = remote, Size = new FileInfo(film).Length })]);
+    var twice = await Watch();
+    Check($"the same file queued 4 times went one after the other ({twice.Most} at once)", twice.Most == 1 && queue.Count == 0 && await session.SizeOf(remote + "/twice.bin", default) == new FileInfo(film).Length);
+
+    await session.Delete((await session.List(remote, default)).Entries.First(e => e.Name == "twice.bin"), default);
+
+    // paused with many on the way, three times over, then carried on
+    Directory.Delete(Path.Combine(back, "all"), true);
+    asked = 0;
+    await Down();
+    for (var stops = 1; stops <= 3; stops++)
+    {
+        var want = stops * 40_000_000L;
+        await Watch(() => Directory.Exists(Path.Combine(back, "all", "films")) && new DirectoryInfo(Path.Combine(back, "all", "films")).GetFiles().Sum(f => f.Length) > want);
+    }
+    var stillThere = queue.Count;
+    await Watch();
+    wrong = Same(back);
+    Check($"paused 3 times with files on the way ({stillThere} left), carried on, all identical, asked {asked} {wrong}", queue.Count == 0 && stillThere > 0 && asked == 0 && wrong == "");
+
+    if (!session.IsConnected) return; // a shared login goes when the queue is paused
+    await session.MakeFolder(remote + "/again", default);
+    Task UpAgain() => Collector.Uploads(Folders.Read(source).Entries, source, remote + "/again", known, queue.Add, Log, default);
+    if (Environment.GetEnvironmentVariable("CUT") is string cut)
+    {
+        // the server hangs up on some of the connections half way
+        await UpAgain();
+        var killer = Task.Run(async () =>
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                await Task.Delay(500);
+                System.Diagnostics.Process.Start("bash", ["-c", cut]).WaitForExit();
+            }
+        });
+        await Watch();
+        await killer;
+        Console.WriteLine($"     after cutting connections: {queue.Count} left in the queue");
+        for (var i = 0; i < 8 && queue.Count > 0; i++) { await Task.Delay(1000); await Watch(); }
+        Check($"connections cut half way: everything arrived (asked {asked})", queue.Count == 0 && asked == 0);
+        if (!session.IsConnected) { Console.WriteLine("     (browsing login was cut too)"); return; }
+        foreach (var d in Directory.GetDirectories(back)) Directory.Delete(d, true);
+        await Collector.Downloads((await session.List(remote + "/again", default)).Entries, back, remote + "/again", session, queue.Add, Log, default);
+        await Watch();
+        wrong = Same(back);
+        Check("and it is all identical " + wrong, wrong == "");
+    }
+    var whole = (await session.List("/", default)).Entries.First(e => e.FullPath == remote);
+    await session.Delete(whole, default);
 }
