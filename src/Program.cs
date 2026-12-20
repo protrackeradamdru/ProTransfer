@@ -8,6 +8,9 @@ static class Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new MainForm());
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        var window = new MainForm();
+        Application.ThreadException += (_, e) => window.NoteProblem(e.Exception);
+        Application.Run(window);
     }
 }

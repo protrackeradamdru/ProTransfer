@@ -1,7 +1,7 @@
 namespace ProTransfer;
 
 /// <summary>One side of the window: buttons, path box, file list and totals.</summary>
-sealed class FilePanel : TableLayoutPanel
+sealed partial class FilePanel : TableLayoutPanel
 {
     readonly Func<int, int> scale;
     readonly LogBox log;
@@ -13,8 +13,6 @@ sealed class FilePanel : TableLayoutPanel
     readonly ImageList icons;
     ToolStripButton? up, disconnect, stop, refresh, pause, transfer;
     ToolStripSplitButton? play;
-    readonly ContextMenuStrip menu = new() { Renderer = new FlatRenderer() };
-    readonly ToolStripMenuItem menuTransfer, menuQueue;
     bool canTransfer, canStart, queueRunning;
 
     Listing? listing;
@@ -59,11 +57,6 @@ sealed class FilePanel : TableLayoutPanel
         list.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenFocused(); };
         list.KeyDown += ListKeyDown;
         list.ClientSizeChanged += (_, _) => FitNameColumn();
-        menuTransfer = new ToolStripMenuItem("Transfer", null, (_, _) => TransferWanted?.Invoke(true));
-        menuQueue = new ToolStripMenuItem("Queue", null, (_, _) => TransferWanted?.Invoke(false));
-        menu.Items.AddRange([menuTransfer, menuQueue]);
-        menu.Opening += (_, _) => menuTransfer.Enabled = menuQueue.Enabled = canTransfer && Selected().Count > 0;
-        list.ContextMenuStrip = menu;
 
         var pathRow = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 1 };
         pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -97,6 +90,7 @@ sealed class FilePanel : TableLayoutPanel
             control.MouseDown += (_, _) => FocusList();
 
         ShowSide(server: false);
+        BuildMenu();
     }
 
     public bool IsActive { set => totals.Active = value; }
@@ -544,6 +538,7 @@ sealed class FilePanel : TableLayoutPanel
 
     void ListKeyDown(object? sender, KeyEventArgs e)
     {
+        if (RunShortcut(e.KeyData)) { e.Handled = e.SuppressKeyPress = true; return; }
         if (e.Modifiers != Keys.None) return;
         if (e.KeyCode == Keys.Enter) OpenFocused();
         else if (e.KeyCode == Keys.Back) GoUp();

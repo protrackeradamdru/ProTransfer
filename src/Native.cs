@@ -46,6 +46,14 @@ static class Native
 
     public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, "Explorer", null);
 
+    /// <summary>While a name is being edited, marks only its first part, so the ending is not typed over by accident.</summary>
+    public static void MarkName(ListView list, int length)
+    {
+        const int getEditor = 0x1018, setMarked = 0xB1;
+        var editor = SendMessageW(list.Handle, getEditor, IntPtr.Zero, IntPtr.Zero);
+        if (editor != IntPtr.Zero && length > 0) SendMessageW(editor, setMarked, IntPtr.Zero, length);
+    }
+
     /// <summary>How far a text box has been scrolled, in pixels.</summary>
     public static Point GetScroll(RichTextBox box)
     {

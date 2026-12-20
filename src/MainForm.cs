@@ -71,6 +71,19 @@ sealed class MainForm : Form
     CancellationTokenSource? collecting;
     bool startWhenCollected;
 
+    /// <summary>For anything nobody foresaw: a line in the log, and the details in a file that can be sent for help.</summary>
+    public void NoteProblem(Exception e)
+    {
+        log.Write($"Something went wrong: {e.Message.ReplaceLineEndings(" ")}", LogKind.Problem);
+        try
+        {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProTransfer");
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder, "problems.txt"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}\n{e}\n\n");
+        }
+        catch (Exception f) when (f is IOException or UnauthorizedAccessException) { }
+    }
+
     LogWindow? logWindow;
 
     void OpenLogWindow()

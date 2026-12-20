@@ -121,5 +121,30 @@ async Task Transfers(string work)
     await queue.Start();
     Check("a missing file is kept as failed and the next one goes", queue.Count == 1 && queue.At(0)!.State == ItemState.Failed && await session.SizeOf(remote + "/fine.bin", default) == 1);
 
+    // changing things on the server
+    async Task<string> Refused(Task task) { try { await task; return ""; } catch (ServerException e) { return e.Lost ? "LOST" : e.Message; } }
+    async Task<HashSet<string>> Names(string folder) => (await session.List(folder, default)).Entries.Select(e => e.Name).ToHashSet();
+    await session.NewFolder(remote + "/made", default);
+    await session.NewFile(remote + "/made/new file.txt", default);
+    Check("new folder and empty file", await session.SizeOf(remote + "/made/new file.txt", default) == 0);
+    Check("will not make either twice", await Refused(session.NewFolder(remote + "/made", default)) != "" && await Refused(session.NewFile(remote + "/made/new file.txt", default)) != "");
+    await session.Rename(remote + "/made/new file.txt", remote + "/made/renamed é.txt", default);
+    Check("rename", (await Names(remote + "/made")).SetEquals(["renamed é.txt"]));
+    await session.NewFile(remote + "/made/second.txt", default);
+    Check("rename never lands on another file", await Refused(session.Rename(remote + "/made/second.txt", remote + "/made/renamed é.txt", default)) != "" && (await Names(remote + "/made")).Count == 2);
+    await session.Rename(remote + "/made/second.txt", remote + "/set/second.txt", default);
+    Check("move", (await Names(remote + "/set")).Contains("second.txt") && !(await Names(remote + "/made")).Contains("second.txt"));
+    await session.SetPermissions(remote + "/set/second.txt", "600", default);
+    Check("permissions", (await session.List(remote + "/set", default)).Entries.First(e => e.Name == "second.txt").Attributes == "-rw-------");
+    if (Directory.Exists("/home/tester")) // the practice server's own disk, to plant a link
+    {
+        Directory.CreateDirectory("/home/tester/precious");
+        File.WriteAllText("/home/tester/precious/keep me.txt", "x");
+        File.CreateSymbolicLink($"/home/tester{remote}/set/link to precious", "../../precious");
+    }
+    var whole = (await session.List("/", default)).Entries.First(e => e.FullPath == remote);
+    var left = await session.Delete(whole, default);
+    Check($"deletes a full folder tree {string.Join("; ", left)}", left.Count == 0 && !(await Names("/")).Contains(whole.Name));
+    Check("a link inside it was not followed", File.Exists("/home/tester/precious/keep me.txt"));
     Check("names from a server cannot escape", Collector.SafeName("../../x") == ".._.._x" && Collector.SafeName("..") == "_" && Collector.SafeName("con.txt") == "_con.txt" && Collector.SafeName("a:b?") == "a_b_");
 }
