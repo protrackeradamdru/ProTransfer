@@ -8,3 +8,6 @@ build-log.txt
 sites*
 *.secret
 *.log
+
+# The built program
+/ProTransfer.exe
