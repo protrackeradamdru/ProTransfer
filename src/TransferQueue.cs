@@ -100,6 +100,9 @@ sealed partial class TransferQueue
 
     // ---- the list ----
 
+    /// <summary>Raised when a run gets to the end of the queue: not when it was paused or had to stop.</summary>
+    public event Action? Finished;
+
     /// <summary>The program's settings, for retries and stalled transfers.</summary>
     public AppSettings Settings { get; set; } = new();
 
@@ -227,6 +230,7 @@ sealed partial class TransferQueue
             if (shift.Skipped > 0) parts.Add($"{shift.Skipped} skipped");
             if (shift.Failed > 0) parts.Add($"{shift.Failed} failed and left in the queue");
             log("Queue finished: " + string.Join(", ", parts), shift.Failed > 0 ? LogKind.Problem : LogKind.Finished);
+            Finished?.Invoke();
         }
         catch (OperationCanceledException) { log("Queue paused", LogKind.Command); }
         catch (Exception e) { log($"The queue has stopped: {e.Message.ReplaceLineEndings(" ")}", LogKind.Problem); }

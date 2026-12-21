@@ -42,6 +42,7 @@ sealed class MainForm : Form
             site => (sites.Find(site.Id) ?? site).Threads, // as set now, also when that was changed after connecting
             site => new[] { left, right }.Select(p => p.AnySession).FirstOrDefault(s => s?.Site.Id == site.Id), log.Write,
             question => IsHandleCreated ? Invoke(() => ExistsWindow.Ask(this, question)) : new ExistsAnswer(null, false));
+        queue.Finished += () => BeginInvoke(AfterQueue);
         queue.Arrived += (onServer, folder, entry) => { lock (arrivals) arrivals.Add((onServer, folder, entry)); };
         queueList = new QueueList(queue, S);
 
@@ -448,6 +449,58 @@ sealed class MainForm : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
+    // ---- when the queue finishes ----
+
+    enum AfterFinish { Nothing, Disconnect, Close, Sleep, ShutDown }
+    static readonly (AfterFinish What, string Name)[] AfterChoices =
+        [(AfterFinish.Nothing, "Do Nothing"), (AfterFinish.Disconnect, "Disconnect"), (AfterFinish.Close, "Close ProTransfer"), (AfterFinish.Sleep, "Sleep the PC"), (AfterFinish.ShutDown, "Shut Down the PC")];
+    AfterFinish afterQueue = AfterFinish.Nothing;
+    ToolStripMenuItem? whenFinished;
+
+    ToolStripMenuItem WhenFinishedMenu()
+    {
+        whenFinished = new ToolStripMenuItem("When the Queue Finishes");
+        foreach (var (what, name) in AfterChoices)
+        {
+            var choice = new ToolStripMenuItem(name) { Checked = what == afterQueue, CheckOnClick = false };
+            choice.Click += (_, _) => SetAfterQueue(what);
+            whenFinished.DropDownItems.Add(choice);
+        }
+        return whenFinished;
+    }
+
+    void SetAfterQueue(AfterFinish what)
+    {
+        afterQueue = what;
+        for (var i = 0; i < AfterChoices.Length; i++) ((ToolStripMenuItem)whenFinished!.DropDownItems[i]).Checked = AfterChoices[i].What == what;
+        if (what != AfterFinish.Nothing) log.Write($"When the queue finishes: {AfterChoices.First(c => c.What == what).Name}", LogKind.Command);
+    }
+
+    /// <summary>Does what was chosen. Closing, sleeping and shutting down wait 30 seconds first, and can be stopped.</summary>
+    void AfterQueue()
+    {
+        var what = afterQueue;
+        if (what == AfterFinish.Nothing) return;
+        if (what == AfterFinish.Disconnect)
+        {
+            foreach (var panel in new[] { left, right }) if (panel.IsServerSide) panel.Disconnect();
+            return;
+        }
+        var action = what switch { AfterFinish.Close => "close ProTransfer", AfterFinish.Sleep => "put the PC to sleep", _ => "shut down the PC" };
+        if (!Countdown.Wait(this, S, $"The queue has finished. ProTransfer will {action} in", 30)) { log.Write($"Stopped: {action}", LogKind.Command); return; }
+        SetAfterQueue(AfterFinish.Nothing); // done once, not again on the next queue
+        switch (what)
+        {
+            case AfterFinish.Close: Close(); break;
+            case AfterFinish.Sleep: Application.SetSuspendState(PowerState.Suspend, false, false); break;
+            case AfterFinish.ShutDown:
+                KeepQueue(now: true);
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/s /t 0") { CreateNoWindow = true, UseShellExecute = false }); }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { log.Write($"The PC could not be shut down: {e.Message}", LogKind.Problem); }
+                break;
+        }
+    }
+
     void OpenSettings()
     {
         using var window = new SettingsWindow(S, settings.Current);
@@ -463,7 +516,8 @@ sealed class MainForm : Form
         Add("Session", Item("Quick Connect", () => OpenQuickConnect(ServerPanel), Keys.F8), Item("Disconnect", () => ServerPanel.Disconnect()), new ToolStripSeparator(), Item("Exit", Close));
         Add("Sites", Item("Site Manager", OpenSiteManager));
         Add("Options", Item("Settings...", OpenSettings, Keys.F6));
-        Add("Queue", Item("Start", StartQueue), Item("Pause", PauseQueue), new ToolStripSeparator(), Item("Save Queue...", SaveQueueAs), Item("Load Queue...", LoadQueueFrom), Item("Restore Queue...", OpenRestoreQueue));
+        Add("Queue", Item("Start", StartQueue), Item("Pause", PauseQueue), new ToolStripSeparator(), WhenFinishedMenu(), new ToolStripSeparator(),
+            Item("Save Queue...", SaveQueueAs), Item("Load Queue...", LoadQueueFrom), Item("Restore Queue...", OpenRestoreQueue));
         Add("Commands");
         Add("Tools");
         Add("Directory", Item("Parent Directory", () => active.GoUp()), Item("Refresh", () => active.Reload(), Keys.F5));

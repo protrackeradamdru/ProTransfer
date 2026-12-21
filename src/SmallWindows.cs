@@ -182,3 +182,40 @@ static class RestoreQueueWindow
         window.ShowDialog(owner);
     }
 }
+
+/// <summary>Counts down before something big happens, with a button to stop it.</summary>
+static class Countdown
+{
+    /// <returns>True when the time ran out, false when it was stopped.</returns>
+    public static bool Wait(Control owner, Func<int, int> scale, string text, int seconds)
+    {
+        using var window = new Form
+        {
+            Text = "ProTransfer",
+            Font = new Font("Segoe UI", 9),
+            Icon = Pictures.Window(),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = true,
+            TopMost = true,
+            ClientSize = new Size(scale(400), scale(100)),
+        };
+        var left = seconds;
+        var label = new Label { Bounds = new Rectangle(scale(12), scale(14), scale(376), scale(40)), UseMnemonic = false };
+        var stop = new Button { Text = "Stop", Bounds = new Rectangle(scale(303), scale(62), scale(85), scale(27)), DialogResult = DialogResult.Cancel };
+        void Show() => label.Text = $"{text} {ServerException.Seconds(left)}.";
+        Show();
+        window.Controls.AddRange([label, stop]);
+        window.CancelButton = stop;
+        using var timer = new System.Windows.Forms.Timer { Interval = 1000 };
+        timer.Tick += (_, _) =>
+        {
+            if (--left <= 0) { timer.Stop(); window.DialogResult = DialogResult.OK; }
+            else Show();
+        };
+        timer.Start();
+        return window.ShowDialog(owner.FindForm()) == DialogResult.OK;
+    }
+}
