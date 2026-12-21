@@ -686,6 +686,53 @@ sealed class MainForm : Form
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
+    // ---- backing up and restoring ----
+
+    void BackUpSettings()
+    {
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Back Up Sites and Settings",
+            Filter = "ProTransfer backup (*.ptbackup)|*.ptbackup",
+            FileName = $"ProTransfer {DateTime.Now:yyyy-MM-dd}.ptbackup",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (BackupPasswordWindow.Ask(this, S, twice: true) is not string password) return;
+        try
+        {
+            var (root, history) = sites.ForBackup();
+            SettingsBackup.Write(dialog.FileName, password, root, history, settings.Current);
+            log.Write($"Backed up {sites.Root.CountSites()} sites, their passwords and the settings to {dialog.FileName}, locked with your backup password", LogKind.Command);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"The backup could not be saved: {e.Message}", LogKind.Problem); }
+    }
+
+    void RestoreSettings()
+    {
+        using var dialog = new OpenFileDialog { Title = "Restore Sites and Settings", Filter = "ProTransfer backup (*.ptbackup)|*.ptbackup", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop) };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        (SiteGroup Root, List<Site> History, AppSettings Settings) backup;
+        while (true)
+        {
+            if (BackupPasswordWindow.Ask(this, S, twice: false) is not string password) return;
+            try { backup = SettingsBackup.Read(dialog.FileName, password); break; }
+            catch (InvalidDataException e) when (e.Message.StartsWith("The backup password is wrong")) { log.Write(e.Message, LogKind.Problem); } // ask again
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { log.Write($"{Path.GetFileName(dialog.FileName)} could not be restored: {e.Message}", LogKind.Problem); return; }
+        }
+        if (MessageBox.Show(this, $"Replace your site list, Quick Connect history and settings with the {backup.Root.CountSites()} sites and settings in this backup?",
+            "Restore", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button1) != DialogResult.Yes) return;
+        try
+        {
+            sites.Restore(backup.Root, backup.History);
+            settings.Save(backup.Settings);
+            queue.Settings = settings.Current;
+            UseLogFile();
+            log.Write($"Restored {backup.Root.CountSites()} sites, their passwords and the settings from {Path.GetFileName(dialog.FileName)}", LogKind.Command);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"The backup could not be restored: {e.Message}", LogKind.Problem); }
+    }
+
     void OpenSettings()
     {
         using var window = new SettingsWindow(S, settings.Current);
@@ -701,7 +748,7 @@ sealed class MainForm : Form
         var menu = new MenuStrip { Renderer = new FlatRenderer(), Padding = new Padding(0, S(2), 0, S(2)) };
         Add("Session", Item("Quick Connect", () => OpenQuickConnect(ServerPanel), Keys.F8), Item("Disconnect", () => ServerPanel.Disconnect()), new ToolStripSeparator(), Item("Exit", Close));
         Add("Sites", Item("Site Manager", OpenSiteManager));
-        Add("Options", Item("Settings...", OpenSettings, Keys.F6));
+        Add("Options", Item("Settings...", OpenSettings, Keys.F6), new ToolStripSeparator(), Item("Back Up Sites and Settings...", BackUpSettings), Item("Restore Sites and Settings...", RestoreSettings));
         Add("Queue", Item("Start", StartQueue), Item("Pause", PauseQueue), new ToolStripSeparator(), WhenFinishedMenu(), new ToolStripSeparator(),
             Item("Save Queue...", SaveQueueAs), Item("Load Queue...", LoadQueueFrom), Item("Restore Queue...", OpenRestoreQueue));
         Add("Commands");

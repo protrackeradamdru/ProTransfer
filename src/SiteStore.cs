@@ -116,6 +116,32 @@ sealed class SiteStore
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
+    // ---- backups ----
+
+    /// <summary>A copy of a group with each password changed by the given function.</summary>
+    static SiteGroup Map(SiteGroup group, Func<string, string> password) => new()
+    {
+        Name = group.Name,
+        Sites = [.. group.Sites.Select(s => s with { EncryptedPassword = password(s.EncryptedPassword) })],
+        Groups = [.. group.Groups.Select(g => Map(g, password))],
+    };
+
+    /// <summary>
+    /// The site list and history with passwords readable, for a backup file that is itself locked with a backup password.
+    /// A password Windows cannot unlock (copied from another PC) is left out.
+    /// </summary>
+    public (SiteGroup Root, List<Site> History) ForBackup() =>
+        (Map(Root, e => Secret.Decrypt(e) ?? ""), [.. History.Select(s => s with { EncryptedPassword = Secret.Decrypt(s.EncryptedPassword) ?? "" })]);
+
+    /// <summary>Puts back sites and history from a backup, locking each password again for this Windows user.</summary>
+    public void Restore(SiteGroup root, List<Site> history)
+    {
+        Root = Map(root, Secret.Encrypt);
+        History = [.. history.Select(s => s with { EncryptedPassword = Secret.Encrypt(s.EncryptedPassword) })];
+        Save();
+        SaveHistory();
+    }
+
     /// <summary>Writes a new file first and then swaps it in, so a crash cannot leave half a list.</summary>
     public void Save()
     {

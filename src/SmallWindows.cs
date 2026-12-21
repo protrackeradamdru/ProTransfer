@@ -269,3 +269,43 @@ static class PatternWindow
         return window.ShowDialog(owner.FindForm()) switch { DialogResult.Yes => true, DialogResult.No => false, _ => null };
     }
 }
+
+/// <summary>Asks for the password that locks or unlocks a backup file. When making one it is typed twice.</summary>
+static class BackupPasswordWindow
+{
+    public static string? Ask(Control owner, Func<int, int> scale, bool twice)
+    {
+        using var window = new Form
+        {
+            Text = twice ? "Lock the Backup" : "Unlock the Backup",
+            Font = new Font("Segoe UI", 9),
+            Icon = Pictures.Window(),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+            ClientSize = new Size(scale(380), scale(twice ? 184 : 129)),
+        };
+        var y = scale(14);
+        var intro = new Label
+        {
+            Text = twice ? "Choose a backup password, at least 8 letters long. You need it to restore." : "Type the backup password.",
+            Bounds = new Rectangle(scale(12), y, scale(356), scale(36)),
+        };
+        y += scale(40);
+        var first = new TextBox { UseSystemPasswordChar = true, Bounds = new Rectangle(scale(12), y, scale(356), scale(23)) };
+        y += scale(32);
+        var again = new TextBox { UseSystemPasswordChar = true, Bounds = new Rectangle(scale(12), y + scale(20), scale(356), scale(23)), Visible = twice };
+        var againLabel = new Label { Text = "Type it again", Bounds = new Rectangle(scale(12), y, scale(356), scale(18)), Visible = twice };
+        var ok = new Button { Text = "OK", Bounds = new Rectangle(scale(188), window.ClientSize.Height - scale(38), scale(85), scale(27)), DialogResult = DialogResult.OK, Enabled = false };
+        var cancel = new Button { Text = "Cancel", Bounds = new Rectangle(scale(283), window.ClientSize.Height - scale(38), scale(85), scale(27)), DialogResult = DialogResult.Cancel };
+        void Check() => ok.Enabled = twice ? first.Text.Length >= 8 && first.Text == again.Text : first.Text.Length > 0;
+        first.TextChanged += (_, _) => Check();
+        again.TextChanged += (_, _) => Check();
+        window.Controls.AddRange([intro, first, againLabel, again, ok, cancel]);
+        window.AcceptButton = ok;
+        window.CancelButton = cancel;
+        return window.ShowDialog(owner.FindForm()) == DialogResult.OK ? first.Text : null;
+    }
+}

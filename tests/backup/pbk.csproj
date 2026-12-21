@@ -1,0 +1,2 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+<ItemGroup><Compile Include="../../src/SettingsBackup.cs" /><Compile Include="../../src/Settings.cs" /><Compile Include="../../src/Site.cs" /></ItemGroup></Project>
