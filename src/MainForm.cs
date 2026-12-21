@@ -65,6 +65,7 @@ sealed class MainForm : Form
         if (sites.Load() is string problem) log.Write(problem, LogKind.Problem);
         settings.Load();
         queue.Settings = settings.Current;
+        UseLogFile();
         beat.Tick += (_, _) => Beat();
         beat.Start();
     }
@@ -665,6 +666,17 @@ sealed class MainForm : Form
         else ServerPanel.Connect(sites.Find(item.Site.Id) ?? item.Site, path);
     }
 
+    /// <summary>Starts or stops saving the log to disk, as Settings says.</summary>
+    void UseLogFile()
+    {
+        if (settings.Current.SaveLog && log.File == null) log.File = new LogFile();
+        else if (!settings.Current.SaveLog && log.File != null)
+        {
+            log.File.Dispose();
+            log.File = null;
+        }
+    }
+
     /// <summary>Notes the PC folder on show, for "the folder it was last in".</summary>
     void RememberFolder()
     {
@@ -680,6 +692,7 @@ sealed class MainForm : Form
         try { settings.Save(window.Result); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"The settings could not be saved: {e.Message}", LogKind.Problem); return; }
         queue.Settings = settings.Current;
+        UseLogFile();
     }
 
     MenuStrip MakeMenu()

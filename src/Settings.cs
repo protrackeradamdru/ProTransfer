@@ -29,6 +29,9 @@ sealed record AppSettings
 
     /// <summary>Checks there is room on the PC before each download.</summary>
     public bool CheckFreeSpace { get; init; } = true;
+
+    /// <summary>Keeps a copy of the log on disk, one file a day for 30 days.</summary>
+    public bool SaveLog { get; init; } = true;
 }
 
 /// <summary>Loads and saves settings.json in this user's local data folder.</summary>

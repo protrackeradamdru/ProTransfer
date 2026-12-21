@@ -24,6 +24,9 @@ sealed class SettingsWindow : Form
     readonly Button browse = new() { Text = "Browse..." };
     readonly CheckBox checkSpace = Tick("Check there is enough free space before each download");
 
+    // Log
+    readonly CheckBox saveLog = Tick("Save the log to a file, one file a day, kept for 30 days");
+
     public AppSettings Result { get; private set; }
 
     public SettingsWindow(Func<int, int> scale, AppSettings now)
@@ -51,6 +54,7 @@ sealed class SettingsWindow : Form
         AddPage("Transfers", TransfersPage(now));
         AddPage("Confirmations", ConfirmationsPage(now));
         AddPage("Folders", FoldersPage(now));
+        AddPage("Log", LogPage(now));
 
         pages.SelectedIndexChanged += (_, _) => Show(pages.SelectedIndex);
         pages.SelectedIndex = 0;
@@ -126,6 +130,24 @@ sealed class SettingsWindow : Form
         return page;
     }
 
+    Panel LogPage(AppSettings now)
+    {
+        var page = new Panel();
+        var y = 0;
+        Heading(page, "Log", ref y);
+        saveLog.Location = new Point(S(4), y);
+        saveLog.Checked = now.SaveLog;
+        y += S(34);
+        var open = new Button { Text = "Open the Log Folder", Bounds = new Rectangle(S(4), y, S(150), S(27)) };
+        open.Click += (_, _) =>
+        {
+            Directory.CreateDirectory(LogFile.Folder);
+            Shell.Open(LogFile.Folder);
+        };
+        page.Controls.AddRange([saveLog, open]);
+        return page;
+    }
+
     Panel ConfirmationsPage(AppSettings now)
     {
         var page = new Panel();
@@ -151,6 +173,7 @@ sealed class SettingsWindow : Form
         StartIn = startChosen.Checked && chosenFolder.Text.Trim().Length > 0 ? StartFolder.Chosen : startLast.Checked ? StartFolder.LastUsed : StartFolder.Desktop,
         ChosenFolder = chosenFolder.Text.Trim(),
         CheckFreeSpace = checkSpace.Checked,
+        SaveLog = saveLog.Checked,
         RetryUploads = (int)retryUploads.Value,
         RetryDownloads = (int)retryDownloads.Value,
         StallSeconds = restartStalled.Checked ? (int)stallSeconds.Value : 0,

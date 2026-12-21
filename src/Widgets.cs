@@ -200,9 +200,14 @@ sealed class LogBox : RichTextBox
     int lineCount;
 
     /// <summary>Can be called from anywhere. Lines are gathered and drawn together, so a busy log cannot hold up the window.</summary>
+    /// <summary>Also given each line, when the log is being saved to a file.</summary>
+    public LogFile? File { get; set; }
+
     public void Write(string text, LogKind kind)
     {
-        lock (pending) pending.Add(($"[{DateTime.Now:HH:mm:ss}] {text}", kind));
+        var line = $"[{DateTime.Now:HH:mm:ss}] {text}";
+        lock (pending) pending.Add((line, kind));
+        File?.Write(line);
     }
 
     protected override void OnHandleCreated(EventArgs e)
