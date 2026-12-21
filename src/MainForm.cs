@@ -106,6 +106,7 @@ sealed class MainForm : Form
     {
         queueList.UpdateNow();
         bar.Show(queue.Snapshot());
+        KeepQueue();
         UpdateTransferButtons();
         List<(bool OnServer, string Folder, Entry Entry)> fresh;
         lock (arrivals)
@@ -215,8 +216,107 @@ sealed class MainForm : Form
         if (queue.IsRunning && e.CloseReason == CloseReason.UserClosing &&
             MessageBox.Show(this, "Files are still being transferred. Stop and close?", "ProTransfer", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             e.Cancel = true;
-        else PauseQueue();
+        else
+        {
+            PauseQueue();
+            KeepQueue(now: true);
+        }
         base.OnFormClosing(e);
+    }
+
+    // ---- keeping the queue on disk ----
+
+    int keptVersion = -1;
+    DateTime keptAt;
+    Task keeping = Task.CompletedTask;
+    /// <summary>This run's own auto-save, made when the queue first has something in it.</summary>
+    string? keptPath;
+
+    /// <summary>Saves the queue after each change, at most once a second, so nothing is lost if the PC goes off.</summary>
+    void KeepQueue(bool now = false)
+    {
+        if (!restoreDecided || queue.Version == keptVersion || !now && (!keeping.IsCompleted || DateTime.UtcNow - keptAt < TimeSpan.FromSeconds(1))) return;
+        keptVersion = queue.Version;
+        keptAt = DateTime.UtcNow;
+        var items = queue.Export();
+        if (items.Count > 0) keptPath ??= QueueFile.NewAutoSave();
+        var path = keptPath;
+        void Write()
+        {
+            if (path == null) return;
+            try
+            {
+                if (items.Count > 0) QueueFile.Save(path, items);
+                else File.Delete(path); // an empty queue leaves nothing to bring back
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { BeginInvoke(() => log.Write($"The queue could not be saved: {e.Message}", LogKind.Problem)); }
+        }
+        if (now)
+        {
+            keeping.Wait();
+            Write();
+        }
+        else keeping = Task.Run(Write);
+    }
+
+    /// <summary>Nothing is saved until the Restore Queue window has been dealt with, so its list stays as it was.</summary>
+    bool restoreDecided;
+
+    /// <summary>Opens Restore Queue when a queue was left from an earlier run.</summary>
+    void OfferKeptQueue()
+    {
+        if (QueueFile.List(all: false).Count > 0) OpenRestoreQueue();
+        restoreDecided = true;
+    }
+
+    void OpenRestoreQueue() => RestoreQueueWindow.Show(this, S, path =>
+    {
+        var saved = QueueFile.Load(path);
+        if (saved.Count == 0) { log.Write($"{Path.GetFileName(path)} has nothing in it that ProTransfer can read", LogKind.Problem); return; }
+        PutBack(saved, Path.GetFileName(path));
+        // An auto-save that has been loaded lives on in this run's own one, so it is not offered twice.
+        if (Path.GetDirectoryName(path) == QueueFile.AutoFolder)
+        {
+            if (restoreDecided) KeepQueue(now: true);
+            try { File.Delete(path); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    });
+
+    void PutBack(List<SavedItem> saved, string from)
+    {
+        var missing = queue.Import(saved, id => sites.Find(id) ?? sites.History.Find(h => h.Id == id));
+        var back = saved.Count - missing;
+        log.Write($"{back} {(back == 1 ? "item" : "items")} put back in the queue from {from}" + (missing > 0 ? $". {missing} left out, because their site is no longer in Site Manager" : ""), missing > 0 ? LogKind.Problem : LogKind.Command);
+    }
+
+    void SaveQueueAs()
+    {
+        var items = queue.Export();
+        if (items.Count == 0) { log.Write("The queue is empty, so there is nothing to save", LogKind.Problem); return; }
+        Directory.CreateDirectory(QueueFile.Folder);
+        using var dialog = new SaveFileDialog { Title = "Save Queue", Filter = "ProTransfer queue (*.ptq)|*.ptq", DefaultExt = "ptq", FileName = "Queue", InitialDirectory = QueueFile.Folder };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            QueueFile.Save(dialog.FileName, items);
+            log.Write($"Queue saved: {items.Count} {(items.Count == 1 ? "item" : "items")} to {dialog.FileName}", LogKind.Command);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"The queue could not be saved: {e.Message}", LogKind.Problem); }
+    }
+
+    void LoadQueueFrom()
+    {
+        Directory.CreateDirectory(QueueFile.Folder);
+        using var dialog = new OpenFileDialog { Title = "Load Queue", Filter = "ProTransfer queue (*.ptq)|*.ptq", InitialDirectory = QueueFile.Folder };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var saved = QueueFile.Load(dialog.FileName);
+            if (saved.Count == 0) { log.Write($"{Path.GetFileName(dialog.FileName)} has nothing in it that ProTransfer can read", LogKind.Problem); return; }
+            PutBack(saved, Path.GetFileName(dialog.FileName));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"The queue could not be loaded: {e.Message}", LogKind.Problem); }
     }
 
     void OpenSiteManager()
@@ -323,6 +423,7 @@ sealed class MainForm : Form
     {
         base.OnShown(e);
         left.FocusList();
+        BeginInvoke(OfferKeptQueue); // once the window is up
     }
 
     void Activate(FilePanel panel)
@@ -350,7 +451,7 @@ sealed class MainForm : Form
         Add("Session", Item("Quick Connect", () => OpenQuickConnect(ServerPanel), Keys.F8), Item("Disconnect", () => ServerPanel.Disconnect()), new ToolStripSeparator(), Item("Exit", Close));
         Add("Sites", Item("Site Manager", OpenSiteManager));
         Add("Options");
-        Add("Queue", Item("Start", StartQueue), Item("Pause", PauseQueue));
+        Add("Queue", Item("Start", StartQueue), Item("Pause", PauseQueue), new ToolStripSeparator(), Item("Save Queue...", SaveQueueAs), Item("Load Queue...", LoadQueueFrom), Item("Restore Queue...", OpenRestoreQueue));
         Add("Commands");
         Add("Tools");
         Add("Directory", Item("Parent Directory", () => active.GoUp()), Item("Refresh", () => active.Reload(), Keys.F5));

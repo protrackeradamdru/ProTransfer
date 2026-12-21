@@ -19,6 +19,8 @@ sealed class QueueItem
     public ItemState State { get; set; } = ItemState.Waiting;
     /// <summary>Some of it has gone across, so it carries on from there without asking.</summary>
     public bool Started { get; set; }
+    /// <summary>Brought back from a saved queue. The end of a part-fetched file may not have reached the disk before the PC went off.</summary>
+    public bool Restored { get; init; }
 
     /// <summary>How far it is, where this go began, and for how long it has been going.</summary>
     public long Done, From;
@@ -78,6 +80,7 @@ sealed partial class TransferQueue
     public event Action<bool, string, Entry>? Arrived;
     /// <summary>Goes up whenever the list changes.</summary>
     public int Version { get; private set; }
+    const long RefetchAfterRestore = 8L * 1024 * 1024;
     public bool IsRunning => running != null;
 
     /// <param name="makeSession">Gets the number of the connection, or 0 when there is only one.</param>
@@ -578,7 +581,8 @@ sealed partial class TransferQueue
         long start = 0;
         if (there is long target)
         {
-            if (item.Started && target <= size) start = target; // ours, from before
+            // Ours, from before. After a power cut the last few megabytes fetched may never have been written, so they come again.
+            if (item.Started && target <= size) start = item.Restored && !item.Upload ? Math.Max(0, target - RefetchAfterRestore) : target;
             else
             {
                 var choice = Rule();

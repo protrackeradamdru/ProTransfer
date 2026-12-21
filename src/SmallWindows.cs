@@ -79,3 +79,106 @@ static class ServerProperties
         return window.ShowDialog(owner.FindForm()) == DialogResult.OK && Mode() != start ? Mode() : null;
     }
 }
+
+/// <summary>Lists saved queues, shows what is in the chosen one, and loads it into the queue.</summary>
+static class RestoreQueueWindow
+{
+    public static void Show(Form owner, Func<int, int> scale, Action<string> load)
+    {
+        using var window = new Form
+        {
+            Text = "Restore Queue",
+            Font = new Font("Segoe UI", 9),
+            Icon = Pictures.Window(),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.Sizable,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            ClientSize = new Size(scale(600), scale(300)),
+            MinimumSize = new Size(scale(500), scale(260)),
+        };
+        int S(int n) => scale(n);
+        Label Heading(string text) => new() { Text = text, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 9, FontStyle.Bold), BorderStyle = BorderStyle.FixedSingle, BackColor = Color.FromArgb(220, 230, 242) };
+        var listHead = Heading("Queue List");
+        var previewHead = Heading("Preview");
+        var queues = new ListBox { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle };
+        var display = new Label { Text = "Display:", AutoSize = true };
+        var autoOnly = new RadioButton { Text = "Auto-saves", Checked = true, AutoSize = true };
+        var all = new RadioButton { Text = "All", AutoSize = true };
+        var preview = new ListView { View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, BorderStyle = BorderStyle.FixedSingle, ShowItemToolTips = true };
+        preview.Columns.Add("Name", S(900));
+        preview.SmallImageList = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(S(16), S(18)) };
+        preview.SmallImageList.Images.Add(Pictures.QueueArrow(S(16), S(18), up: true));
+        preview.SmallImageList.Images.Add(Pictures.QueueArrow(S(16), S(18), up: false));
+        Button Make(string text) => new() { Text = text, Size = new Size(S(78), S(26)) };
+        var loadButton = Make("Load");
+        var delete = Make("Delete");
+        var deleteAll = Make("Delete All");
+        var close = Make("Close");
+        close.DialogResult = DialogResult.Cancel;
+        window.CancelButton = close;
+        window.AcceptButton = loadButton;
+        window.Controls.AddRange([listHead, previewHead, queues, display, autoOnly, all, preview, loadButton, delete, deleteAll, close]);
+
+        void Place()
+        {
+            var (w, h) = (window.ClientSize.Width, window.ClientSize.Height);
+            var left = S(240);
+            var bottom = h - S(44);
+            listHead.Bounds = new Rectangle(S(10), S(10), left, S(22));
+            queues.Bounds = new Rectangle(S(10), S(31), left, bottom - S(31) - S(30));
+            display.Location = new Point(S(14), bottom - S(24));
+            autoOnly.Location = new Point(S(70), bottom - S(26));
+            all.Location = new Point(S(168), bottom - S(26));
+            previewHead.Bounds = new Rectangle(left + S(20), S(10), w - left - S(30), S(22));
+            preview.Bounds = new Rectangle(left + S(20), S(31), w - left - S(30), bottom - S(31));
+            var y = h - S(36);
+            loadButton.Location = new Point(S(10), y);
+            delete.Location = new Point(S(96), y);
+            deleteAll.Location = new Point(S(182), y);
+            close.Location = new Point(w - S(88), y);
+        }
+        window.Resize += (_, _) => Place();
+        Place();
+
+        var paths = new List<string>();
+        void Fill()
+        {
+            paths = QueueFile.List(all.Checked);
+            queues.BeginUpdate();
+            queues.Items.Clear();
+            foreach (var path in paths) queues.Items.Add(Path.GetFileName(path));
+            queues.EndUpdate();
+            if (paths.Count > 0) queues.SelectedIndex = 0;
+            else ShowPreview();
+            loadButton.Enabled = delete.Enabled = deleteAll.Enabled = paths.Count > 0;
+        }
+        void ShowPreview()
+        {
+            preview.BeginUpdate();
+            preview.Items.Clear();
+            if (queues.SelectedIndex >= 0)
+                foreach (var item in QueueFile.Load(paths[queues.SelectedIndex]).Take(5000))
+                {
+                    var from = item.Upload ? item.LocalPath : item.RemotePath;
+                    preview.Items.Add(new ListViewItem(from, item.Upload ? 0 : 1) { ToolTipText = from });
+                }
+            preview.EndUpdate();
+        }
+        queues.SelectedIndexChanged += (_, _) => ShowPreview();
+        all.CheckedChanged += (_, _) => Fill();
+        queues.DoubleClick += (_, _) => loadButton.PerformClick();
+        loadButton.Click += (_, _) =>
+        {
+            if (queues.SelectedIndex < 0) return;
+            load(paths[queues.SelectedIndex]);
+            window.Close();
+        };
+        // Deleted queues go to the Recycle Bin, so one deleted by mistake can be got back.
+        delete.Click += (_, _) => { if (queues.SelectedIndex >= 0 && Shell.Recycle(window, [paths[queues.SelectedIndex]])) Fill(); };
+        deleteAll.Click += (_, _) => { if (paths.Count > 0 && Shell.Recycle(window, paths)) Fill(); };
+
+        Fill();
+        window.ShowDialog(owner);
+    }
+}
