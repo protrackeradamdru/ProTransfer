@@ -17,6 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="ProTransfer.ico" LogicalName="ProTransfer.ico" />
+    <EmbeddedResource Include="Banner.jpg" LogicalName="Banner.jpg" />
     <Reference Include="../lib/*.dll" />
   </ItemGroup>
 </Project>

@@ -759,11 +759,11 @@ sealed class MainForm : Form
         Add("Options", Item("Settings...", OpenSettings, Keys.F6), new ToolStripSeparator(), Item("Back Up Sites and Settings...", BackUpSettings), Item("Restore Sites and Settings...", RestoreSettings));
         Add("Queue", Item("Start", StartQueue), Item("Pause", PauseQueue), new ToolStripSeparator(), WhenFinishedMenu(), new ToolStripSeparator(),
             Item("Save Queue...", SaveQueueAs), Item("Load Queue...", LoadQueueFrom), Item("Restore Queue...", OpenRestoreQueue));
-        Add("Commands");
-        Add("Tools");
         Add("Directory", Item("Parent Directory", () => active.GoUp()), Item("Refresh", () => active.Reload(), Keys.F5));
-        Add("View");
         Add("Help");
+        var about = new ToolStripMenuItem("About");
+        about.Click += (_, _) => AboutWindow.Show(this, S);
+        menu.Items.Add(about);
         return menu;
 
         void Add(string name, params ToolStripItem[] items) => menu.Items.Add(new ToolStripMenuItem(name, null, items));
