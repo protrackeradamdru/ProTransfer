@@ -57,6 +57,7 @@ static class Theme
         if (dark == Dark && dressedOnce) return;
         Dark = dark;
         dressedOnce = true;
+        AppMode();
         foreach (Form form in Application.OpenForms) Apply(form);
         Changed?.Invoke();
     }
@@ -166,6 +167,23 @@ static class Theme
     // ---- Windows' own parts ----
 
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    // Windows' unnamed switches that let scroll bars and other built-in parts follow dark mode (used by Explorer and Notepad).
+    [DllImport("uxtheme.dll", EntryPoint = "#135")] static extern int SetPreferredAppMode(int mode);
+    [DllImport("uxtheme.dll", EntryPoint = "#133")] static extern bool AllowDarkModeForWindow(IntPtr window, bool allow);
+    [DllImport("uxtheme.dll", EntryPoint = "#136")] static extern void FlushMenuThemes();
+
+    static void AppMode()
+    {
+        try { SetPreferredAppMode(Dark ? 2 : 3); FlushMenuThemes(); } // 2 = always dark, 3 = always light
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+    }
+
+    internal static void AllowDark(IntPtr window)
+    {
+        try { AllowDarkModeForWindow(window, Dark); }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+    }
+
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr window, string? app, string? ids);
 
     /// <summary>A dark title bar in dark mode (Windows 10 2004 and later; older ones keep a light one).</summary>
@@ -200,7 +218,9 @@ static class Theme
     {
         try
         {
-            SetWindowTheme(list.Handle, Dark ? "DarkMode_ItemsView" : "Explorer", null);
+            // The list itself uses the dark Explorer style, which also makes its scroll bars dark.
+            AllowDark(list.Handle);
+            SetWindowTheme(list.Handle, Dark ? "DarkMode_Explorer" : "Explorer", null);
             // The heading row past the last column is Windows' own drawing; its dark style keeps that part dark.
             var header = Native.HeaderOf(list);
             if (header != IntPtr.Zero) SetWindowTheme(header, Dark ? "DarkMode_ItemsView" : "Explorer", null);

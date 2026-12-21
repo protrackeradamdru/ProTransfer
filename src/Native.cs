@@ -46,7 +46,8 @@ static class Native
 
     public static void UseExplorerLook(Control control)
     {
-        SetWindowTheme(control.Handle, Theme.Dark ? (control is ListView ? "DarkMode_ItemsView" : "DarkMode_Explorer") : "Explorer", null);
+        Theme.AllowDark(control.Handle);
+        SetWindowTheme(control.Handle, Theme.Dark ? "DarkMode_Explorer" : "Explorer", null);
         if (control is ListView list && HeaderOf(list) is var header && header != IntPtr.Zero) SetWindowTheme(header, Theme.Dark ? "DarkMode_ItemsView" : "Explorer", null);
     }
 
