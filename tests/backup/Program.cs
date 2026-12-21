@@ -1,6 +1,6 @@
 using ProTransfer;
 var root = new SiteGroup { Name = "Sites", Sites = [new Site { Name = "Box", Address = "10.0.0.5", UserName = "nick", EncryptedPassword = "secret pw" }] };
-var path = "Path.Combine(Path.GetTempPath(), "t.ptbackup")";
+var path = Path.Combine(Path.GetTempPath(), "t.ptbackup");
 SettingsBackup.Write(path, "goodpassword", root, [], new AppSettings { RetryUploads = 7 });
 var bytes = File.ReadAllBytes(path);
 Console.WriteLine(System.Text.Encoding.Latin1.GetString(bytes).Contains("secret pw") || System.Text.Encoding.Latin1.GetString(bytes).Contains("10.0.0.5") ? "FAIL readable" : "PASS nothing readable in the file");
