@@ -306,6 +306,11 @@ sealed partial class ServerSession : IDisposable
             throw;
         }
         catch (ServerException) { throw; }
+        catch (IOException e) when (DiskFull(e))
+        {
+            Close(); // it stopped part way
+            throw new NoRoomException("The disk on this PC is full");
+        }
         catch (Exception e)
         {
             var refused = e is FtpCommandException and not FtpAuthenticationException && client.IsConnected || SftpRefused(e);
@@ -313,6 +318,14 @@ sealed partial class ServerSession : IDisposable
             throw new ServerException(Explain(e), lost: !refused) { Hopeless = IsHopeless(e), Answered = Has<FtpCommandException>(e) || SftpTurnedDown(e), Lasting = IsLasting(e) };
         }
         finally { gate.Release(); }
+    }
+
+    /// <summary>Windows says "disk full" with codes 112 and 39; Linux, for the tests, with 28.</summary>
+    static bool DiskFull(Exception e)
+    {
+        for (var inner = e; inner != null; inner = inner.InnerException)
+            if (inner is IOException && ((inner.HResult & 0xFFFF) is 112 or 39 || inner.HResult == 28 || inner.Message.Contains("No space left on device"))) return true;
+        return false;
     }
 
     static bool Has<T>(Exception e) where T : Exception

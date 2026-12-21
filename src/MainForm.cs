@@ -225,6 +225,7 @@ sealed class MainForm : Form
         {
             PauseQueue();
             KeepQueue(now: true);
+            RememberFolder();
         }
         base.OnFormClosing(e);
     }
@@ -417,11 +418,24 @@ sealed class MainForm : Form
         rows.Panel2MinSize = S(70);
         rows.SplitterDistance = rows.Height * 3 / 4;
 
-        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
-        var start = Directory.Exists(desktop) ? desktop : Folders.ThisPc;
+        var start = StartFolder();
         left.Open(start);
         right.ShowSide(server: true); // normally the PC is on the left and a server on the right
         right.SetLocalFolder(start);
+    }
+
+    /// <summary>Where the PC side opens, as set in Settings. A folder that has gone falls back to the Desktop.</summary>
+    string StartFolder()
+    {
+        var wanted = settings.Current.StartIn switch
+        {
+            ProTransfer.StartFolder.LastUsed => settings.Current.LastFolder,
+            ProTransfer.StartFolder.Chosen => settings.Current.ChosenFolder,
+            _ => "",
+        };
+        if (wanted.Length > 0 && Directory.Exists(wanted)) return wanted;
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+        return Directory.Exists(desktop) ? desktop : Folders.ThisPc;
     }
 
     protected override void OnShown(EventArgs e)
@@ -585,6 +599,14 @@ sealed class MainForm : Form
         var server = new[] { left, right }.FirstOrDefault(p => p.IsServerSide && p.Session?.Site.Id == item.Site.Id);
         if (server != null) server.Open(path);
         else ServerPanel.Connect(sites.Find(item.Site.Id) ?? item.Site, path);
+    }
+
+    /// <summary>Notes the PC folder on show, for "the folder it was last in".</summary>
+    void RememberFolder()
+    {
+        if ((!left.IsServerSide ? left : right).Folder is not string folder || folder == settings.Current.LastFolder) return;
+        try { settings.Save(settings.Current with { LastFolder = folder }); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     void OpenSettings()

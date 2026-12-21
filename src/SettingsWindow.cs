@@ -17,6 +17,13 @@ sealed class SettingsWindow : Form
         askClose = Tick("Closing ProTransfer while files are being sent"), askDeleteSite = Tick("Deleting a site in Site Manager"),
         askSave = Tick("Leaving a site in Site Manager with unsaved changes");
 
+    // Folders
+    readonly RadioButton startDesktop = new() { Text = "The Desktop", AutoSize = true }, startLast = new() { Text = "The folder it was last in", AutoSize = true },
+        startChosen = new() { Text = "This folder:", AutoSize = true };
+    readonly TextBox chosenFolder = new();
+    readonly Button browse = new() { Text = "Browse..." };
+    readonly CheckBox checkSpace = Tick("Check there is enough free space before each download");
+
     public AppSettings Result { get; private set; }
 
     public SettingsWindow(Func<int, int> scale, AppSettings now)
@@ -43,6 +50,7 @@ sealed class SettingsWindow : Form
 
         AddPage("Transfers", TransfersPage(now));
         AddPage("Confirmations", ConfirmationsPage(now));
+        AddPage("Folders", FoldersPage(now));
 
         pages.SelectedIndexChanged += (_, _) => Show(pages.SelectedIndex);
         pages.SelectedIndex = 0;
@@ -85,6 +93,39 @@ sealed class SettingsWindow : Form
         return page;
     }
 
+    Panel FoldersPage(AppSettings now)
+    {
+        var page = new Panel();
+        var y = 0;
+        Heading(page, "Your PC side opens in", ref y);
+        foreach (var radio in new[] { startDesktop, startLast, startChosen })
+        {
+            radio.Location = new Point(S(4), y);
+            page.Controls.Add(radio);
+            y += S(28);
+        }
+        chosenFolder.Bounds = new Rectangle(S(24), y, S(320), S(23));
+        browse.Bounds = new Rectangle(chosenFolder.Right + S(6), y - S(1), S(82), S(25));
+        page.Controls.AddRange([chosenFolder, browse]);
+        y += S(40);
+        Heading(page, "Downloads", ref y);
+        checkSpace.Location = new Point(S(4), y);
+        page.Controls.Add(checkSpace);
+
+        (now.StartIn switch { StartFolder.LastUsed => startLast, StartFolder.Chosen => startChosen, _ => startDesktop }).Checked = true;
+        chosenFolder.Text = now.ChosenFolder;
+        checkSpace.Checked = now.CheckFreeSpace;
+        void Enable() => chosenFolder.Enabled = browse.Enabled = startChosen.Checked;
+        startChosen.CheckedChanged += (_, _) => Enable();
+        Enable();
+        browse.Click += (_, _) =>
+        {
+            using var picker = new FolderBrowserDialog { SelectedPath = Directory.Exists(chosenFolder.Text) ? chosenFolder.Text : "", UseDescriptionForTitle = true, Description = "Your PC side opens in" };
+            if (picker.ShowDialog(this) == DialogResult.OK) chosenFolder.Text = picker.SelectedPath;
+        };
+        return page;
+    }
+
     Panel ConfirmationsPage(AppSettings now)
     {
         var page = new Panel();
@@ -107,6 +148,9 @@ sealed class SettingsWindow : Form
         AskCloseWhileTransferring = askClose.Checked,
         AskDeleteSite = askDeleteSite.Checked,
         AskSaveSiteChanges = askSave.Checked,
+        StartIn = startChosen.Checked && chosenFolder.Text.Trim().Length > 0 ? StartFolder.Chosen : startLast.Checked ? StartFolder.LastUsed : StartFolder.Desktop,
+        ChosenFolder = chosenFolder.Text.Trim(),
+        CheckFreeSpace = checkSpace.Checked,
         RetryUploads = (int)retryUploads.Value,
         RetryDownloads = (int)retryDownloads.Value,
         StallSeconds = restartStalled.Checked ? (int)stallSeconds.Value : 0,

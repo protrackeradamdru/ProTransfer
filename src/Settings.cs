@@ -3,6 +3,8 @@ using System.Text.Json.Serialization;
 
 namespace ProTransfer;
 
+enum StartFolder { Desktop, LastUsed, Chosen }
+
 /// <summary>The program's own settings, as chosen in the Settings window. Each site keeps its own server settings.</summary>
 sealed record AppSettings
 {
@@ -19,6 +21,14 @@ sealed record AppSettings
     public bool AskCloseWhileTransferring { get; init; } = true;
     public bool AskDeleteSite { get; init; } = true;
     public bool AskSaveSiteChanges { get; init; } = true;
+
+    /// <summary>Where the PC side opens: the Desktop, the folder it was last in, or one picked here.</summary>
+    public StartFolder StartIn { get; init; } = StartFolder.Desktop;
+    public string ChosenFolder { get; init; } = "";
+    public string LastFolder { get; init; } = "";
+
+    /// <summary>Checks there is room on the PC before each download.</summary>
+    public bool CheckFreeSpace { get; init; } = true;
 }
 
 /// <summary>Loads and saves settings.json in this user's local data folder.</summary>

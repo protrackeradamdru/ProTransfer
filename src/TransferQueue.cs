@@ -673,8 +673,23 @@ sealed partial class TransferQueue
         }
     }
 
+    /// <summary>Stops a download that would fill the disk. Space taken by a file it replaces is counted as free.</summary>
+    static void CheckRoom(string localPath, long needed)
+    {
+        if (needed <= 0) return;
+        // The disk the file goes on: the one whose start is the longest match, which also covers drives mounted in a folder.
+        var full = Path.GetFullPath(localPath);
+        var drive = DriveInfo.GetDrives().Where(d => d.IsReady && full.StartsWith(d.RootDirectory.FullName, StringComparison.OrdinalIgnoreCase))
+            .MaxBy(d => d.RootDirectory.FullName.Length);
+        if (drive == null) return; // a network folder, say, where Windows cannot tell
+        long free;
+        try { free = drive.AvailableFreeSpace; }
+        catch (IOException) { return; }
+        if (free < needed) throw new NoRoomException($"Not enough free space on {drive.Name.TrimEnd('\\')}: {Display.Size(needed)} needed, {Display.Size(free)} free");
+    }
+
     /// <summary>A no from the server, or a missing or locked file here, would only happen again.</summary>
-    static bool Lasting(Exception e) => e is ServerException { Lasting: true } or FileNotFoundException or DirectoryNotFoundException
+    static bool Lasting(Exception e) => e is ServerException { Lasting: true } or NoRoomException or FileNotFoundException or DirectoryNotFoundException
         or UnauthorizedAccessException or NotSupportedException or ArgumentException;
 
     // ---- one item ----
@@ -762,6 +777,7 @@ sealed partial class TransferQueue
             return chosen;
         }
 
+        if (!item.Upload && Settings.CheckFreeSpace) CheckRoom(item.LocalPath, size - start - (there is long had && start == 0 ? had : 0));
         var wholeAlready = item.Started && there == size;
         if (start == 0 && !wholeAlready && await StartSplit(item, size, date, link, crew, shift)) return Outcome.Split;
         Begin(start);
@@ -994,3 +1010,6 @@ static class Collector
         return Reserved.Contains(safe.Split('.')[0]) ? "_" + safe : safe;
     }
 }
+
+/// <summary>The PC's disk has no room for a download. Trying again would not help.</summary>
+sealed class NoRoomException(string message) : IOException(message);

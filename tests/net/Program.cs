@@ -29,6 +29,7 @@ try
         }
     }
     else if (args[3] == "retry") await Retry(args[4]);
+    else if (args[3] == "room") await Room(args[4], args[5]);
     else if (args[3] == "stall") await Stall(args[4], args[5]);
     else if (args[3] == "parts") await Parts(args[4], int.Parse(args[5]));
     else if (args[3] == "many") await Many(args[4], int.Parse(args[5]), int.Parse(args[6]));
@@ -474,4 +475,31 @@ async Task Stall(string work, string freeze)
     var same = File.Exists(Path.Combine(back, "stall film.bin")) && File.ReadAllBytes(Path.Combine(back, "stall film.bin")).SequenceEqual(File.ReadAllBytes(film));
     Check($"a frozen download was noticed and started again ({clock.Elapsed.TotalSeconds:0} s)", said.Any(t => t.Contains("No data for 5 seconds")));
     Check("and it arrived identical", same && queue.Count == 0);
+}
+
+// Downloads into a small disk: a file that does not fit is refused before sending, and not tried again.
+async Task Room(string work, string small)
+{
+    await session.List("", default);
+    void Check(string what, bool good) => Console.WriteLine($"{(good ? "PASS" : "**** FAIL")} {what}");
+    var source = Path.Combine(work, "roomsrc");
+    if (Directory.Exists(source)) Directory.Delete(source, true);
+    Directory.CreateDirectory(source);
+    var b = new byte[8_000_000]; new Random(4).NextBytes(b); File.WriteAllBytes(Path.Combine(source, "too big.bin"), b);
+    File.WriteAllBytes(Path.Combine(source, "fits.bin"), b[..1_000_000]);
+    foreach (var f in Directory.GetFiles(small)) File.Delete(f);
+    var remote = ServerPath.Join(home, $"room-{Guid.NewGuid():N}"[..13]);
+    await session.MakeFolder(remote, default);
+    var queue = new TransferQueue((s, _) => Make(s, proven: true), _ => 1, s => session, Log, q => new ExistsAnswer(WhenExists.Overwrite, true));
+    await Collector.Uploads(Folders.Read(source).Entries, source, remote, site, queue.Add, Log, default);
+    await queue.Start();
+    said.Clear();
+    await Collector.Downloads((await session.List(remote, default)).Entries, small, remote, session, queue.Add, Log, default);
+    await queue.Start();
+    Check($"the file that fits arrived", File.Exists(Path.Combine(small, "fits.bin")) && new FileInfo(Path.Combine(small, "fits.bin")).Length == 1_000_000);
+    Check($"the one that does not fit was stopped before sending: {said.FirstOrDefault(t => t.Contains("free space"))}",
+        !File.Exists(Path.Combine(small, "too big.bin")) && queue.Count == 1 && queue.At(0)!.State == ItemState.Failed && queue.At(0)!.Retries == 0);
+    queue.Settings = queue.Settings with { CheckFreeSpace = false };
+    await queue.Start();
+    Check("with the check off it tries, and the disk running out is reported as a failure", queue.Count == 1 && queue.At(0)!.State == ItemState.Failed);
 }
