@@ -38,8 +38,6 @@ sealed partial class FilePanel : TableLayoutPanel
     public event Action? StartWanted, PauseWanted;
     /// <summary>The folder, the side or the connection has changed.</summary>
     public event Action? StateChanged;
-    /// <summary>The panel went from one folder to another because of something done here (not by following the other side).</summary>
-    public event Action<string, string>? Moved;
 
     /// <param name="side">L or R, shown in the log so the two panels can be told apart.</param>
     public FilePanel(Func<int, int> scale, LogBox log, string side)
@@ -397,26 +395,7 @@ sealed partial class FilePanel : TableLayoutPanel
     }
 
     /// <summary>Opens what was typed or picked. A bad path is noted in the log and the panel stays put.</summary>
-    public void Open(string typed, string? select = null) => Open(typed, select, quiet: false);
-
-    /// <summary>Goes to a folder to keep in step with the other side, without telling the other side about it.</summary>
-    public void Follow(string path) => Open(path, null, quiet: true);
-
-    public void FollowUp()
-    {
-        if (ParentPath is string parent) Open(parent, CurrentPath, quiet: true);
-    }
-
-    /// <summary>The folder's own name and the folder it sits in, for this side's kind of path.</summary>
-    public (string Parent, string Name)? Split(string path)
-    {
-        if (serverSide) return ServerPath.Parent(path) is string up ? (up, ServerPath.Split(path).Name) : null;
-        return Folders.Parent(path) is string local ? (local, Path.GetFileName(path.TrimEnd('\\'))) : null;
-    }
-
-    public string Join(string folder, string name) => serverSide ? ServerPath.Join(folder, name) : Path.Combine(folder, name);
-
-    async void Open(string typed, string? select, bool quiet)
+    public async void Open(string typed, string? select = null)
     {
         var server = serverSide ? session : null;
         if (serverSide && server == null) return;
@@ -436,7 +415,6 @@ sealed partial class FilePanel : TableLayoutPanel
             else localPath = found.Path;
             ShowListing(found, keepSelected, keepFocus, keepTop);
             pathBox.Text = found.Path;
-            if (!quiet && !same && from.Length > 0) Moved?.Invoke(from, found.Path);
         }
         catch (OperationCanceledException) { if (server != null) LostConnection(server, "Stopped, so the connection was closed", connectAgain: false); }
         catch (ServerException e) when (e.Lost) { LostConnection(server!, e.Message); }
