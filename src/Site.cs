@@ -43,4 +43,7 @@ sealed record Site
         ConnectionType.Sftp => 22,
         _ => 21,
     };
+
+    /// <summary>True for 21, 990 and 22: a port that belongs to a connection type rather than one the user picked.</summary>
+    public static bool IsUsualPort(decimal port) => port is 21 or 990 or 22;
 }

@@ -473,7 +473,7 @@ sealed class SiteManager : Form
     {
         if (filling) return;
         var now = (ConnectionType)connection.SelectedIndex;
-        if (port.Value == ProTransfer.Site.UsualPort(lastConnection)) port.Value = ProTransfer.Site.UsualPort(now);
+        if (ProTransfer.Site.IsUsualPort(port.Value)) port.Value = ProTransfer.Site.UsualPort(now);
         lastConnection = now;
     }
 

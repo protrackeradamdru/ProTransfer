@@ -35,7 +35,7 @@ sealed class QuickConnect : Form
         connection.SelectedIndexChanged += (_, _) =>
         {
             var now = (ConnectionType)connection.SelectedIndex;
-            if (port.Value == ProTransfer.Site.UsualPort(last)) port.Value = ProTransfer.Site.UsualPort(now);
+            if (ProTransfer.Site.IsUsualPort(port.Value)) port.Value = ProTransfer.Site.UsualPort(now);
             last = now;
         };
         // The history, with a button to put the chosen server in Site Manager and one to take it out of the history.
