@@ -33,6 +33,7 @@ sealed class MainForm : Form
             panel.Connected += site => HasConnected(panel, site, log);
             panel.TransferWanted += startNow => Transfer(panel, startNow);
             panel.ViewWanted += entry => View(panel, entry);
+            panel.EditWanted += entry => Edit(panel, entry);
             panel.StartWanted += StartQueue;
             panel.PauseWanted += PauseQueue;
             panel.StateChanged += UpdateTransferButtons;
@@ -192,6 +193,69 @@ sealed class MainForm : Form
         };
         queue.Add([item], first: true);
         StartQueue();
+    }
+
+    // ---- editing a server file ----
+
+    readonly List<FileSystemWatcher> editWatchers = [];
+
+    /// <summary>Fetches the file, opens it in an editor, and sends it back to the same place each time it is saved.</summary>
+    void Edit(FilePanel panel, Entry entry)
+    {
+        if (panel.Session is not ServerSession server) return;
+        var folder = Path.Combine(viewFolder, Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(folder);
+        var local = Path.Combine(folder, Collector.SafeName(entry.Name));
+        var site = server.SiteForMore;
+        var item = new QueueItem
+        {
+            Upload = false, RemotePath = entry.FullPath, LocalPath = local, Site = site, BaseFolder = folder, Size = entry.Size,
+            WhenDone = path => BeginInvoke(() =>
+            {
+                Watch(path);
+                try { Shell.Edit(path); }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { log.Write($"{entry.Name}: {e.Message}", LogKind.Problem); }
+            }),
+        };
+        queue.Add([item], first: true);
+        StartQueue();
+
+        void Watch(string path)
+        {
+            var sent = Fingerprint(path);
+            var watcher = new FileSystemWatcher(folder) { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName, IncludeSubdirectories = false };
+            System.Windows.Forms.Timer? settle = null;
+            void Changed()
+            {
+                // Editors often write a file in several steps, so wait until it has been still for a second.
+                settle?.Stop();
+                settle ??= new System.Windows.Forms.Timer { Interval = 1000 };
+                settle.Tick -= Send;
+                settle.Tick += Send;
+                settle.Start();
+            }
+            void Send(object? sender, EventArgs e)
+            {
+                settle!.Stop();
+                var now = Fingerprint(path);
+                if (now == null || now == sent) return;
+                sent = now;
+                log.Write($"{entry.Name} was saved, so it is being sent back to the server", LogKind.Command);
+                queue.Add([new QueueItem { Upload = true, LocalPath = path, RemotePath = entry.FullPath, Site = site, BaseFolder = ServerPath.Split(entry.FullPath).Folder, Size = new FileInfo(path).Length, Replace = true }], first: true);
+                StartQueue();
+            }
+            watcher.Changed += (_, e) => { if (e.FullPath == path) BeginInvoke(Changed); };
+            watcher.Created += (_, e) => { if (e.FullPath == path) BeginInvoke(Changed); };
+            watcher.Renamed += (_, e) => { if (e.FullPath == path) BeginInvoke(Changed); };
+            watcher.EnableRaisingEvents = true;
+            editWatchers.Add(watcher);
+        }
+
+        static string? Fingerprint(string path)
+        {
+            try { return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; } // still being written
+        }
     }
 
     /// <summary>Clears out files fetched for a look more than a day ago.</summary>

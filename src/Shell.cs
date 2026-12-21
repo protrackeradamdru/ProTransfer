@@ -45,6 +45,13 @@ static class Shell
 
     public static void Properties(IWin32Window owner, string path) => SHObjectProperties(owner.Handle, 2, path, null);
 
+    /// <summary>Opens a file to be changed: its "edit" program where Windows has one, otherwise whatever opens it.</summary>
+    public static void Edit(string path)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true, Verb = "edit", WorkingDirectory = Path.GetDirectoryName(path) })?.Dispose(); }
+        catch (System.ComponentModel.Win32Exception) { Open(path); }
+    }
+
     public static void Open(string path) =>
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) })?.Dispose();
 

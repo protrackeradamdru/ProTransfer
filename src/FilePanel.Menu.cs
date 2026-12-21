@@ -35,6 +35,7 @@ sealed partial class FilePanel
             Line();
         }
         Add("Open", Keys.Control | Keys.O, OpenSelected, Some);
+        if (serverSide) Add("Edit", Keys.Control | Keys.E, () => EditWanted?.Invoke(Selected()[0]), () => Some() && Selected() is [{ IsFolder: false }]);
         Add("Move", Keys.Control | Keys.M, MoveSelected, Some);
         Add("Delete", Keys.Delete, DeleteSelected, Some);
         Add("Rename", Keys.F2, StartRename, Some);

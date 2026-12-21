@@ -29,6 +29,9 @@ sealed class QueueItem
     /// <summary>Why it failed, when it did.</summary>
     public string Problem { get; set; } = "";
 
+    /// <summary>Replaces what is there without asking, as for a file being edited.</summary>
+    public bool Replace { get; init; }
+
     /// <summary>How many times it has been tried again after failing.</summary>
     public int Retries { get; set; }
 
@@ -754,6 +757,7 @@ sealed partial class TransferQueue
 
             WhenExists Rule()
             {
+                if (item.Replace) return WhenExists.Overwrite;
                 var rule = shift.RuleForAll ?? item.Site.WhenExists;
                 return rule == WhenExists.Resume && target > size ? WhenExists.Ask : rule; // nothing to carry on from
             }

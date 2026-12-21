@@ -33,6 +33,8 @@ sealed partial class FilePanel : TableLayoutPanel
     public event Action<bool>? TransferWanted;
     /// <summary>A file on the server to fetch and open on this PC.</summary>
     public event Action<Entry>? ViewWanted;
+    /// <summary>A server file to fetch, open in an editor, and send back each time it is saved.</summary>
+    public event Action<Entry>? EditWanted;
     public event Action? StartWanted, PauseWanted;
     /// <summary>The folder, the side or the connection has changed.</summary>
     public event Action? StateChanged;
