@@ -9,36 +9,37 @@ sealed class LogFile : IDisposable
     public static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProTransfer", "Logs");
 
     readonly object gate = new();
-    StreamWriter? writer;
-    DateTime day;
-    bool broken;
+    readonly List<string> waiting = [];
+    readonly System.Threading.Timer beat;
+    bool broken, stopped;
 
     public LogFile()
     {
         _ = Task.Run(Tidy);
+        beat = new System.Threading.Timer(_ => Flush(), null, 1000, 1000);
     }
 
     public void Write(string line)
     {
+        lock (gate) if (!stopped) waiting.Add(line);
+    }
+
+    /// <summary>Adds the waiting lines and closes the file again, so Windows always shows its real size.</summary>
+    void Flush()
+    {
         lock (gate)
         {
-            if (broken) return;
+            if (waiting.Count == 0 || broken) { waiting.Clear(); return; }
             try
             {
-                if (writer == null || day != DateTime.Today)
-                {
-                    writer?.Dispose();
-                    day = DateTime.Today;
-                    Directory.CreateDirectory(Folder);
-                    var stream = new FileStream(Path.Combine(Folder, $"{day:yyyy-MM-dd}.log"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-                    writer = new StreamWriter(stream) { AutoFlush = true };
-                }
-                writer.WriteLine(line);
+                Directory.CreateDirectory(Folder);
+                File.AppendAllLines(Path.Combine(Folder, $"{DateTime.Today:yyyy-MM-dd}.log"), waiting);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                broken = true; // a full or locked disk: carry on without the file rather than fail on every line
+                broken = true; // a full or locked disk: carry on without the file rather than fail every second
             }
+            waiting.Clear();
         }
     }
 
@@ -56,11 +57,8 @@ sealed class LogFile : IDisposable
 
     public void Dispose()
     {
-        lock (gate)
-        {
-            writer?.Dispose();
-            writer = null;
-            broken = true;
-        }
+        beat.Dispose();
+        Flush();
+        lock (gate) stopped = true;
     }
 }

@@ -442,6 +442,7 @@ sealed class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        log.File?.Dispose(); // writes the last lines
         left.Shut();
         right.Shut();
         base.OnFormClosed(e);
