@@ -27,6 +27,11 @@ sealed class SettingsWindow : Form
     // Log
     readonly CheckBox saveLog = Tick("Save the log to a file, one file a day, kept for 7 days");
 
+    // Skip list
+    readonly TextBox skipName = new();
+    Button? okButton;
+    readonly ListBox skipNames = new() { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle, Sorted = true };
+
     // Look
     readonly RadioButton lookWindows = new() { Text = "Same as Windows", AutoSize = true }, lookLight = new() { Text = "Light", AutoSize = true },
         lookDark = new() { Text = "Dark", AutoSize = true };
@@ -50,7 +55,7 @@ sealed class SettingsWindow : Form
         pages.ItemHeight = S(22);
         pages.Bounds = new Rectangle(S(10), S(10), S(150), S(340));
         holder.Bounds = new Rectangle(S(172), S(10), S(438), S(340));
-        var accept = new Button { Text = "OK", Bounds = new Rectangle(S(430), S(362), S(85), S(27)), DialogResult = DialogResult.OK };
+        var accept = okButton = new Button { Text = "OK", Bounds = new Rectangle(S(430), S(362), S(85), S(27)), DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "Cancel", Bounds = new Rectangle(S(525), S(362), S(85), S(27)), DialogResult = DialogResult.Cancel };
         Controls.AddRange([pages, holder, accept, cancel]);
         AcceptButton = accept;
@@ -61,6 +66,7 @@ sealed class SettingsWindow : Form
         AddPage("Confirmations", ConfirmationsPage(now));
         AddPage("Folders", FoldersPage(now));
         AddPage("Log", LogPage(now));
+        AddPage("Skip List", SkipPage(now));
 
         pages.SelectedIndexChanged += (_, _) => { Show(pages.SelectedIndex); pages.Invalidate(); };
         pages.DrawItem += (_, e) =>
@@ -178,6 +184,43 @@ sealed class SettingsWindow : Form
         return page;
     }
 
+    Panel SkipPage(AppSettings now)
+    {
+        var page = new Panel();
+        var y = 0;
+        Heading(page, "Never send or fetch these files and folders", ref y);
+        var note = new Label
+        {
+            Text = "* means any letters. ? means one letter.\nCapital letters count: add Sample and sample to skip both.",
+            AutoSize = false, Bounds = new Rectangle(S(4), y, S(430), S(36)),
+        };
+        y += S(42);
+        skipName.Bounds = new Rectangle(S(4), y, S(300), S(23));
+        var add = new Button { Text = "Add", Bounds = new Rectangle(S(314), y - S(1), S(85), S(27)) };
+        y += S(34);
+        skipNames.Bounds = new Rectangle(S(4), y, S(300), S(340) - y);
+        var remove = new Button { Text = "Remove", Bounds = new Rectangle(S(314), y, S(85), S(27)) };
+        page.Controls.AddRange([note, skipName, add, skipNames, remove]);
+        foreach (var name in now.SkipList) skipNames.Items.Add(name);
+
+        void Add()
+        {
+            var name = skipName.Text.Trim();
+            if (name.Length > 0 && !skipNames.Items.Cast<string>().Contains(name, StringComparer.Ordinal)) skipNames.Items.Add(name);
+            skipName.Clear();
+            skipName.Focus();
+        }
+        add.Click += (_, _) => Add();
+        // While typing a name, Enter adds it instead of closing the window.
+        skipName.Enter += (_, _) => AcceptButton = add;
+        skipName.Leave += (_, _) => AcceptButton = okButton;
+        remove.Click += (_, _) => { foreach (var name in skipNames.SelectedItems.Cast<string>().ToList()) skipNames.Items.Remove(name); };
+        skipNames.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete) remove.PerformClick(); };
+        remove.Enabled = false;
+        skipNames.SelectedIndexChanged += (_, _) => remove.Enabled = skipNames.SelectedIndex >= 0;
+        return page;
+    }
+
     Panel ConfirmationsPage(AppSettings now)
     {
         var page = new Panel();
@@ -204,6 +247,7 @@ sealed class SettingsWindow : Form
         ChosenFolder = chosenFolder.Text.Trim(),
         CheckFreeSpace = checkSpace.Checked,
         SaveLog = saveLog.Checked,
+        SkipList = [.. skipNames.Items.Cast<string>()],
         Look = lookLight.Checked ? Look.Light : lookDark.Checked ? Look.Dark : Look.Windows,
         RetryUploads = (int)retryUploads.Value,
         RetryDownloads = (int)retryDownloads.Value,

@@ -37,6 +37,28 @@ sealed record AppSettings
 
     /// <summary>Keeps a copy of the log on disk, one file a day for 7 days.</summary>
     public bool SaveLog { get; init; } = true;
+
+    /// <summary>File and folder names that are never sent or fetched. Capital letters count.</summary>
+    public string[] SkipList { get; init; } = [];
+}
+
+/// <summary>The skip list: names with * for any letters and ? for one letter. Capital letters count, so Sample and sample differ.</summary>
+static class SkipList
+{
+    static string[]? made;
+    static List<System.Text.RegularExpressions.Regex> masks = [];
+
+    public static bool Skips(string name)
+    {
+        var now = SettingsStore.Now.SkipList;
+        if (!ReferenceEquals(now, made))
+        {
+            masks = [.. now.Select(m => new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(m).Replace(@"\*", ".*").Replace(@"\?", ".") + "$",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant))];
+            made = now;
+        }
+        return masks.Any(m => m.IsMatch(name));
+    }
 }
 
 /// <summary>Loads and saves settings.json in this user's local data folder.</summary>

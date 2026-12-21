@@ -952,6 +952,7 @@ static class Collector
         void Walk(string path, bool isFolder, string target, int depth)
         {
             stop.ThrowIfCancellationRequested();
+            if (SkipList.Skips(Path.GetFileName(path))) { log($"Skipped {path} (on the skip list)", LogKind.Command); return; }
             found.Add(new QueueItem { Upload = true, LocalPath = path, RemotePath = target, Site = site, BaseFolder = remoteFolder, IsFolder = isFolder, Size = isFolder ? 0 : new FileInfo(path) is { Exists: true } f ? f.Length : 0 });
             if (found.Count >= Batch) { add(found); found = []; }
             if (!isFolder || depth >= Deepest) return;
@@ -981,6 +982,7 @@ static class Collector
         async Task Walk(Entry entry, string target, int depth)
         {
             stop.ThrowIfCancellationRequested();
+            if (SkipList.Skips(entry.Name)) { log($"Skipped {entry.FullPath} (on the skip list)", LogKind.Command); return; }
             var isFolder = entry.IsFolder;
             var size = entry.Size;
             if (entry.IsLink && await server.SizeOf(entry.FullPath, stop) is long linked) (isFolder, size) = (false, linked); // a link to a file
