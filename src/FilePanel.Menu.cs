@@ -35,7 +35,9 @@ sealed partial class FilePanel
             Line();
         }
         Add("Open", Keys.Control | Keys.O, OpenSelected, Some);
-        if (serverSide) Add("Edit", Keys.Control | Keys.E, () => EditWanted?.Invoke(Selected()[0]), () => Some() && Selected() is [{ IsFolder: false }]);
+        // Its key is kept on the PC side too, since the menu is only made afresh when opened; it does nothing there.
+        Add("Edit", Keys.Control | Keys.E, () => EditWanted?.Invoke(Selected()[0]), () => serverSide && Some() && Selected() is [{ IsFolder: false }]);
+        if (!serverSide) menu.Items[^1].Visible = false;
         Add("Move", Keys.Control | Keys.M, MoveSelected, Some);
         Add("Delete", Keys.Delete, DeleteSelected, Some);
         Add("Rename", Keys.F2, StartRename, Some);

@@ -226,7 +226,10 @@ sealed partial class FilePanel : TableLayoutPanel
         var here = arrivals.Where(a => a.Folder.Equals(listing.Path, comparison)).Select(a => a.Entry).ToList();
         if (here.Count == 0) return;
         var names = here.Select(e => e.Name).ToHashSet(StringComparer.FromComparison(comparison));
-        var entries = listing.Entries.Where(e => !names.Contains(e.Name)).Concat(here.GroupBy(e => e.Name).Select(g => g.Last())).ToList();
+        // A file that replaced one already listed keeps the permissions shown for it, as the transfer does not change them.
+        var before = listing.Entries.GroupBy(e => e.Name, StringComparer.FromComparison(comparison)).ToDictionary(g => g.Key, g => g.First().Attributes, StringComparer.FromComparison(comparison));
+        var arrived = here.GroupBy(e => e.Name).Select(g => g.Last()).Select(e => e.Attributes.Length == 0 && before.TryGetValue(e.Name, out var kept) ? e with { Attributes = kept } : e);
+        var entries = listing.Entries.Where(e => !names.Contains(e.Name)).Concat(arrived).ToList();
         Folders.Sort(entries, sortBy, descending);
         var focus = PathAt(list.FocusedItem?.Index ?? -1);
         var top = list.VirtualListSize > 0 ? list.TopItem?.Index ?? 0 : 0;
