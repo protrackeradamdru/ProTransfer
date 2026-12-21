@@ -47,7 +47,7 @@ static class AboutWindow
             return label;
         }
         window.Controls.AddRange([top, stripe,
-            Line("Made by Protracker", heading: true),
+            Line("Made by ProtrackerAdamdru", heading: true),
             Line("Greets to Gawbul, DJ Misty, MonsterDonk and DJ Jax"),
             Line("Free for anyone to use. Given as it is: no support and no feature requests."),
             Line("Anyone who wants more is welcome to change their own copy.")]);
