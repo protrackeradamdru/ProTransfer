@@ -15,7 +15,7 @@ sealed partial class ServerSession
     AsyncFtpClient? binary; // the login that has been switched to binary
 
     /// <summary>The size of a file on the server, or null when there is no such file.</summary>
-    public Task<long?> SizeOf(string path, CancellationToken stop) => Use(token => ReadSize(path, token), stop);
+    Task<long?> FtpSizeOf(string path, CancellationToken stop) => Use(token => ReadSize(path, token), stop);
 
     async Task<long?> ReadSize(string path, CancellationToken token)
     {
@@ -39,7 +39,7 @@ sealed partial class ServerSession
     }
 
     /// <summary>The exact date of a file, or null when the server does not say.</summary>
-    public Task<DateTime?> DateOf(string path, CancellationToken stop) => Use(async token =>
+    Task<DateTime?> FtpDateOf(string path, CancellationToken stop) => Use(async token =>
     {
         if (!client.HasFeature(FtpCapability.MDTM)) return (DateTime?)null;
         var reply = await client.Execute("MDTM " + OneLine(path), token);
@@ -51,14 +51,14 @@ sealed partial class ServerSession
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date) ? date : null;
 
     /// <summary>Gives a file on the server the date it has here. False when the server does not allow that.</summary>
-    public Task<bool> SetDate(string path, DateTime utc, CancellationToken stop) => Use(async token =>
+    Task<bool> FtpSetDate(string path, DateTime utc, CancellationToken stop) => Use(async token =>
     {
         var command = client.HasFeature(FtpCapability.MFMT) ? "MFMT" : "MDTM";
         return (await client.Execute($"{command} {utc.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture)} {OneLine(path)}", token)).Success;
     }, stop);
 
     /// <summary>Makes a folder, with any folders above it that are missing.</summary>
-    public Task MakeFolder(string path, CancellationToken stop) => Use(async token =>
+    Task FtpMakeFolder(string path, CancellationToken stop) => Use(async token =>
     {
         // Look upwards for the first folder that exists, then make the missing ones on the way back down.
         var missing = new Stack<string>();
@@ -78,7 +78,7 @@ sealed partial class ServerSession
     /// Sends a file, from <paramref name="start"/> onwards. Returns only once the server has read everything and
     /// confirmed it.
     /// </summary>
-    public Task<long> Upload(string localPath, string remotePath, long start, Action<long> progress, CancellationToken stop) => Use(token => OverData(async () =>
+    Task<long> FtpUpload(string localPath, string remotePath, long start, Action<long> progress, CancellationToken stop) => Use(token => OverData(async () =>
     {
         await using var file = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         file.Position = start;
@@ -111,7 +111,7 @@ sealed partial class ServerSession
     }, token), stop);
 
     /// <summary>Fetches a file, from <paramref name="start"/> onwards, and waits for the server to confirm it.</summary>
-    public Task<long> Download(string remotePath, string localPath, long start, Action<long> progress, CancellationToken stop) => Use(token => OverData(async () =>
+    Task<long> FtpDownload(string remotePath, string localPath, long start, Action<long> progress, CancellationToken stop) => Use(token => OverData(async () =>
     {
         await using var file = new FileStream(localPath, start > 0 ? FileMode.Open : FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.Asynchronous);
         file.Position = start;

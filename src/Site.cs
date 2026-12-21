@@ -32,7 +32,7 @@ sealed record Site
     public WhenExists WhenExists { get; init; }
     public DataMode DataMode { get; init; }
     public bool UseSiteIpForPassive { get; init; } = true;
-    /// <summary>Fingerprint of a certificate the person chose to trust for this site.</summary>
+    /// <summary>Fingerprint of a certificate, or for SFTP of the server's identity key, that the person chose to trust for this site.</summary>
     public string TrustedCertificate { get; init; } = "";
     /// <summary>Found out on connecting: file connections must carry on the first secure session.</summary>
     public bool NeedsSessionReuse { get; init; }

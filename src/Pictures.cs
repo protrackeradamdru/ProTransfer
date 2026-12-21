@@ -136,6 +136,33 @@ static class Pictures
         Fill(g, Amber, points);
     });
 
+    /// <summary>A page with a green cross: put this in Site Manager.</summary>
+    public static Bitmap AddToSites(int s) => Draw(s, g =>
+    {
+        Page(g);
+        using var pen = Line(Green, 4);
+        g.DrawLine(pen, 21, 15, 21, 27);
+        g.DrawLine(pen, 15, 21, 27, 21);
+    });
+
+    /// <summary>A page with a red cross: take this out of the history.</summary>
+    public static Bitmap RemoveFromHistory(int s) => Draw(s, g =>
+    {
+        Page(g);
+        using var pen = Line(Red, 3.5f);
+        g.DrawLine(pen, 16, 16, 26, 26);
+        g.DrawLine(pen, 26, 16, 16, 26);
+    });
+
+    static void Page(Graphics g)
+    {
+        using var edge = new Pen(Grey, 2);
+        Box(g, Color.White, 5, 3, 20, 26);
+        g.DrawRectangle(edge, 5, 3, 20, 26);
+        using var lines = new Pen(Color.FromArgb(160, 170, 180), 1.6f);
+        for (var y = 9; y <= 15; y += 3) g.DrawLine(lines, 9, y, 21, y);
+    }
+
     public static Bitmap Up(int s) => Draw(s, g =>
         Fill(g, Green, new(16, 3), new(28, 16), new(20.5f, 16), new(20.5f, 29), new(11.5f, 29), new(11.5f, 16), new(4, 16)));
 

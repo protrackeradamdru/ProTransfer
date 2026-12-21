@@ -10,9 +10,11 @@ void Log(string text, LogKind kind) { said.Enqueue(text); lock (said) File.Appen
 ServerSession Make(Site s, bool proven = false) => new(s, "practice", Log, _ => CertificateAnswer.TrustAlways, proven);
 
 var session = Make(site);
+var home = "/";
 try
 {
     await session.Connect(default);
+    home = (await session.List("", default)).Path; // FTP servers usually start at /, SFTP ones in the user's own folder
     if (args[3] == "list")
     {
         foreach (var folder in new[] { "", args.Length > 4 ? args[4] : "/", "/nope", "/" })
@@ -64,7 +66,7 @@ async Task Transfers(string work, int threads)
     TransferQueue queue = null!;
     queue = new TransferQueue((s, _) => Make(s, proven: true), _ => threads, s => session, Log, q => { asked++; return new ExistsAnswer(reply, forAll); });
 
-    var remote = $"/test-{Guid.NewGuid():N}"[..14];
+    var remote = ServerPath.Join(home, $"test-{Guid.NewGuid():N}"[..13]);
     await session.MakeFolder(remote, default);
     async Task Up() { await Collector.Uploads(Folders.Read(source).Entries, source, remote, known, queue.Add, Log, default); await queue.Start(); }
     async Task Down() { await Collector.Downloads((await session.List(remote, default)).Entries, back, remote, session, queue.Add, Log, default); await queue.Start(); }
@@ -144,11 +146,17 @@ async Task Transfers(string work, int threads)
     {
         Directory.CreateDirectory("/home/tester/precious");
         File.WriteAllText("/home/tester/precious/keep me.txt", "x");
-        File.CreateSymbolicLink($"/home/tester{remote}/set/link to precious", "../../precious");
+        File.CreateSymbolicLink($"{(remote.StartsWith("/home/tester") ? "" : "/home/tester")}{remote}/set/link to precious", "../../precious");
+        File.CreateSymbolicLink($"{(remote.StartsWith("/home/tester") ? "" : "/home/tester")}{remote}/set/file link", "../../precious/keep me.txt");
     }
-    var whole = (await session.List("/", default)).Entries.First(e => e.FullPath == remote);
+    if (Directory.Exists("/home/tester"))
+    {
+        await session.Rename(remote + "/set/file link", remote + "/set/file link 2", default);
+        Check("renaming a link renames only the link", File.Exists("/home/tester/precious/keep me.txt") && (await Names(remote + "/set")).Contains("file link 2"));
+    }
+    var whole = (await session.List(home, default)).Entries.First(e => e.FullPath == remote);
     var left = await session.Delete(whole, default);
-    Check($"deletes a full folder tree {string.Join("; ", left)}", left.Count == 0 && !(await Names("/")).Contains(whole.Name));
+    Check($"deletes a full folder tree {string.Join("; ", left)}", left.Count == 0 && !(await Names(home)).Contains(whole.Name));
     Check("a link inside it was not followed", File.Exists("/home/tester/precious/keep me.txt"));
     Check("names from a server cannot escape", Collector.SafeName("../../x") == ".._.._x" && Collector.SafeName("..") == "_" && Collector.SafeName("con.txt") == "_con.txt" && Collector.SafeName("a:b?") == "a_b_");
 }
@@ -215,7 +223,7 @@ async Task Many(string work, int threads, int allowed)
         }
         return Directory.GetFiles(where, "*", SearchOption.AllDirectories).Length == names.Length ? "" : "extra files";
     }
-    var remote = $"/many-{Guid.NewGuid():N}"[..14];
+    var remote = ServerPath.Join(home, $"many-{Guid.NewGuid():N}"[..13]);
     await session.MakeFolder(remote, default);
     Task Up() => Collector.Uploads(Folders.Read(source).Entries, source, remote, known, queue.Add, Log, default);
     async Task Down() => await Collector.Downloads((await session.List(remote, default)).Entries, back, remote, session, queue.Add, Log, default);
@@ -290,7 +298,7 @@ async Task Many(string work, int threads, int allowed)
         wrong = Same(back);
         Check("and it is all identical " + wrong, wrong == "");
     }
-    var whole = (await session.List("/", default)).Entries.First(e => e.FullPath == remote);
+    var whole = (await session.List(home, default)).Entries.First(e => e.FullPath == remote);
     await session.Delete(whole, default);
 }
 
@@ -313,7 +321,7 @@ async Task Parts(string work, int threads)
     byte[] Sum(string f) { using var x = File.OpenRead(f); return SHA256.HashData(x); }
     var queue = new TransferQueue((s, _) => Make2(s), _ => threads, _ => session, Log, _ => new ExistsAnswer(WhenExists.Overwrite, true));
     ServerSession Make2(Site s) => new(s, "practice", Log, _ => CertificateAnswer.TrustAlways, true);
-    var remote = $"/parts-{Guid.NewGuid():N}"[..15];
+    var remote = ServerPath.Join(home, $"parts-{Guid.NewGuid():N}"[..14]);
     await session.MakeFolder(remote, default);
     async Task Run(Func<bool>? pauseWhen = null, int pauses = 0)
     {
@@ -377,6 +385,6 @@ async Task Parts(string work, int threads)
         Check($"connections cut half way both ways: all there, identical, {(await Leftovers()).Length} leftovers", queue.Count == 0 && Same("big film.mkv") && await Leftovers() == "");
     }
     File.WriteAllLines("/tmp/said.txt", said);
-    var whole = (await session.List("/", default)).Entries.First(e => e.FullPath == remote);
+    var whole = (await session.List(home, default)).Entries.First(e => e.FullPath == remote);
     await session.Delete(whole, default);
 }

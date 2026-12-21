@@ -83,9 +83,28 @@ sealed class SiteStore
             if (known != list[at]) { list[at] = known; Save(); }
             used = known with { EncryptedPassword = "" }; // the site list already holds it
         }
-        History.RemoveAll(s => s.Id == used.Id || (Find(s.Id) == null && s.Address == used.Address && s.Port == used.Port && s.UserName == used.UserName));
+        History.RemoveAll(s => s.Id == used.Id || (Find(s.Id) == null && s.Address == used.Address && s.Port == used.Port && s.UserName == used.UserName && s.Connection == used.Connection));
         History.Insert(0, used);
         if (History.Count > HistoryLength) History.RemoveRange(HistoryLength, History.Count - HistoryLength);
+        SaveHistory();
+    }
+
+    /// <summary>Adds a server from the history to the top of the site list.</summary>
+    public void AddSite(Site site)
+    {
+        Root.Sites.Add(site);
+        Save();
+    }
+
+    /// <summary>Takes a server out of the history.</summary>
+    public void Forget(Guid id)
+    {
+        History.RemoveAll(s => s.Id == id);
+        SaveHistory();
+    }
+
+    void SaveHistory()
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         File.WriteAllText(HistoryFile + ".new", JsonSerializer.Serialize(History, Format));
         File.Move(HistoryFile + ".new", HistoryFile, overwrite: true);

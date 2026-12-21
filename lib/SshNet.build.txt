@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Builds SSH.NET 2026.0.1 unchanged from its published source, for .NET 10 only. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Renci.SshNet</AssemblyName>
+    <RootNamespace>Renci.SshNet</RootNamespace>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>../sshnet/Renci.SshNet.snk</AssemblyOriginatorKeyFile>
+    <Version>2026.0.1</Version>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591;CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../sshnet/src/Renci.SshNet/**/*.cs" Exclude="../sshnet/src/Renci.SshNet/obj/**;../sshnet/src/Renci.SshNet/bin/**" />
+    <!-- Stands in for the version class the publisher's build tool writes. -->
+    <Compile Include="ThisAssembly.cs" />
+    <Reference Include="BouncyCastle.Cryptography"><HintPath>BouncyCastle.Cryptography.dll</HintPath></Reference>
+    <Reference Include="Microsoft.Extensions.Logging.Abstractions"><HintPath>Microsoft.Extensions.Logging.Abstractions.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

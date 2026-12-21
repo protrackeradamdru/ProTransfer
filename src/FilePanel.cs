@@ -243,7 +243,6 @@ sealed partial class FilePanel : TableLayoutPanel
     /// </summary>
     async void Connect(Site site, string? folder)
     {
-        if (site.Connection == ConnectionType.Sftp) { Log("SFTP is not built yet", LogKind.Problem); return; }
         if (Secret.Decrypt(site.EncryptedPassword) is not string password)
         {
             Log($"The saved password for {site.Name} cannot be read on this PC. Type it again in Site Manager", LogKind.Problem);

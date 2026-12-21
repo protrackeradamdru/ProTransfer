@@ -14,7 +14,7 @@ sealed partial class ServerSession
         (await client.Execute("CWD " + OneLine(path), token)).Success || await ReadSize(path, token) != null;
 
     /// <summary>Renames or moves. Never on top of something that is already there.</summary>
-    public Task Rename(string from, string to, CancellationToken stop) => Use(async token =>
+    Task FtpRename(string from, string to, CancellationToken stop) => Use(async token =>
     {
         // Changing only capitals is fine: on a server that ignores them, the "other" file is the same one.
         if (!from.Equals(to, StringComparison.OrdinalIgnoreCase) && await Exists(to, token))
@@ -27,7 +27,7 @@ sealed partial class ServerSession
 
     /// <summary>Deletes for good. A link is removed itself; whatever it points to is left alone.</summary>
     /// <returns>What could not be deleted, with the reason.</returns>
-    public async Task<List<string>> Delete(Entry entry, CancellationToken stop)
+    async Task<List<string>> FtpDelete(Entry entry, CancellationToken stop)
     {
         var problems = new List<string>();
         await Remove(entry, 0);
@@ -61,14 +61,14 @@ sealed partial class ServerSession
         }
     }
 
-    public Task NewFolder(string path, CancellationToken stop) => Use(async token =>
+    Task FtpNewFolder(string path, CancellationToken stop) => Use(async token =>
     {
         if (await Exists(path, token)) throw new ServerException($"{ServerPath.Split(path).Name} is already there", lost: false);
         Insist(await client.Execute("MKD " + OneLine(path), token));
         return true;
     }, stop);
 
-    public async Task NewFile(string path, CancellationToken stop)
+    async Task FtpNewFile(string path, CancellationToken stop)
     {
         if (await Use(token => Exists(path, token), stop)) throw new ServerException($"{ServerPath.Split(path).Name} is already there", lost: false);
         await Use(token => OverData(async () =>
@@ -82,7 +82,7 @@ sealed partial class ServerSession
     }
 
     /// <param name="mode">As Linux writes it, for example 755.</param>
-    public Task SetPermissions(string path, string mode, CancellationToken stop) => Use(async token =>
+    Task FtpSetPermissions(string path, string mode, CancellationToken stop) => Use(async token =>
     {
         Insist(await client.Execute($"SITE CHMOD {mode} {OneLine(path)}", token));
         return true;

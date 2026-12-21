@@ -13,7 +13,8 @@ namespace ProTransfer;
 enum LogKind { Reply, Command, Finished, Problem }
 
 /// <summary>What the person is asked when Windows does not recognise a server's certificate.</summary>
-sealed record CertificateQuestion(string Address, string Owner, DateTime Expires, string Fingerprint, bool Changed);
+/// <param name="HostKey">For SFTP: about the server's identity key, which has no name or end date.</param>
+sealed record CertificateQuestion(string Address, string Owner, DateTime Expires, string Fingerprint, bool Changed, bool HostKey = false);
 enum CertificateAnswer { Refuse, TrustOnce, TrustAlways }
 
 /// <summary>A failure with a message that can be shown as it is.</summary>
@@ -51,7 +52,7 @@ sealed partial class ServerSession : IDisposable
     public Site Site { get; private set; }
     /// <summary>The site as a second login needs it, trusting whatever was trusted for this one.</summary>
     public Site SiteForMore => accepted.Length > 0 ? Site with { TrustedCertificate = accepted } : Site;
-    public bool IsConnected => !closed && client.IsConnected;
+    public bool IsConnected => !closed && (sftp?.IsConnected ?? client.IsConnected);
     /// <summary>The connection dropped while nothing was being asked of it.</summary>
     public event Action<string>? Lost;
 
@@ -139,7 +140,7 @@ sealed partial class ServerSession : IDisposable
         return true;
     }
 
-    public async Task Connect(CancellationToken stop)
+    async Task FtpConnect(CancellationToken stop)
     {
         log($"Connecting to {Site.Address}, port {Site.Port}", LogKind.Command);
         await Use(async token =>
@@ -215,7 +216,7 @@ sealed partial class ServerSession : IDisposable
     };
 
     /// <summary>Goes into a folder and lists it. An empty path means wherever the login starts.</summary>
-    public Task<Listing> List(string path, CancellationToken stop) => Use(token => OverData(() => ListFolder(path, token), token), stop);
+    Task<Listing> FtpList(string path, CancellationToken stop) => Use(token => OverData(() => ListFolder(path, token), token), stop);
 
     async Task<Listing> ListFolder(string path, CancellationToken token)
     {
@@ -305,9 +306,9 @@ sealed partial class ServerSession : IDisposable
         catch (ServerException) { throw; }
         catch (Exception e)
         {
-            var refused = e is FtpCommandException and not FtpAuthenticationException && client.IsConnected;
+            var refused = e is FtpCommandException and not FtpAuthenticationException && client.IsConnected || SftpRefused(e);
             if (!refused) Close();
-            throw new ServerException(Explain(e), lost: !refused) { Hopeless = IsHopeless(e), Answered = Has<FtpCommandException>(e) };
+            throw new ServerException(Explain(e), lost: !refused) { Hopeless = IsHopeless(e), Answered = Has<FtpCommandException>(e) || SftpTurnedDown(e) };
         }
         finally { gate.Release(); }
     }
@@ -321,12 +322,13 @@ sealed partial class ServerSession : IDisposable
     bool IsHopeless(Exception e)
     {
         for (var inner = e; inner != null; inner = inner.InnerException)
-            if (inner is FtpAuthenticationException or FtpSecurityNotAvailableException or AuthenticationException) return true;
+            if (inner is FtpAuthenticationException or FtpSecurityNotAvailableException or AuthenticationException or Renci.SshNet.Common.SshAuthenticationException) return true;
         return refusedCertificate;
     }
 
     string Explain(Exception e)
     {
+        if (SftpExplain(e) is string said) return said;
         for (var inner = e; inner != null; inner = inner.InnerException)
         {
             switch (inner)
@@ -339,7 +341,7 @@ sealed partial class ServerSession : IDisposable
                 case SocketException { SocketErrorCode: SocketError.TimedOut or SocketError.HostUnreachable or SocketError.NetworkUnreachable }: return $"{Site.Address} could not be reached";
                 case AuthenticationException when refusedCertificate: return "The server's certificate was not accepted";
                 case AuthenticationException:
-                case IOException when Site.Connection != ConnectionType.Ftp && !wasSecure: // old servers often just hang up
+                case IOException when Site.Connection is ConnectionType.FtpsExplicit or ConnectionType.FtpsImplicit && !wasSecure: // old servers often just hang up
                     return "A safe connection could not be made. ProTransfer only uses TLS 1.2 and 1.3";
                 case IOException:
                 case SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted or SocketError.Shutdown }:
@@ -351,7 +353,7 @@ sealed partial class ServerSession : IDisposable
         return message.ReplaceLineEndings(" ");
     }
 
-    public async Task Disconnect()
+    async Task FtpDisconnect()
     {
         closing.Cancel();
         if (closed) return;
@@ -373,6 +375,7 @@ sealed partial class ServerSession : IDisposable
         closing.Cancel();
         // Dispose can wait on the network, so it is kept away from the window.
         _ = Task.Run(() => Quietly(client.Dispose));
+        if (sftp != null) _ = Task.Run(() => Quietly(sftp.Dispose));
     }
 
     public void Dispose() => Close();

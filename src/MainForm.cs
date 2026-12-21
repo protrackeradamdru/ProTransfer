@@ -331,7 +331,7 @@ sealed class MainForm : Form
 
     void OpenQuickConnect(FilePanel panel)
     {
-        using var window = new QuickConnect(S);
+        using var window = new QuickConnect(S, sites);
         if (window.ShowDialog(this) == DialogResult.OK) panel.Connect(window.Chosen!);
     }
 
