@@ -1,7 +1,7 @@
 namespace ProTransfer;
 
 /// <summary>
-/// Saves the log to one file a day in LocalAppData\ProTransfer\Logs, and clears out files more than 30 days old.
+/// Saves the log to one file a day in LocalAppData\ProTransfer\Logs, and clears out files more than 7 days old.
 /// Passwords never reach the log, so they never reach these files either.
 /// </summary>
 sealed class LogFile : IDisposable
@@ -48,7 +48,7 @@ sealed class LogFile : IDisposable
         try
         {
             foreach (var old in new DirectoryInfo(Folder).GetFiles("*.log"))
-                if (old.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-30))
+                if (old.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-7))
                     try { old.Delete(); }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }

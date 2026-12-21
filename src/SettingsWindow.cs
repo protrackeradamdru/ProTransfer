@@ -25,7 +25,7 @@ sealed class SettingsWindow : Form
     readonly CheckBox checkSpace = Tick("Check there is enough free space before each download");
 
     // Log
-    readonly CheckBox saveLog = Tick("Save the log to a file, one file a day, kept for 30 days");
+    readonly CheckBox saveLog = Tick("Save the log to a file, one file a day, kept for 7 days");
 
     public AppSettings Result { get; private set; }
 

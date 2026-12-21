@@ -43,6 +43,12 @@ sealed partial class FilePanel
         Add("Rename", Keys.F2, StartRename, Some);
         Add("Properties", Keys.None, ShowProperties, Some);
         Line();
+        var choose = new ToolStripMenuItem("Select") { Enabled = listing != null };
+        menu.Items.Add(choose);
+        Inside(choose, "Select All", Keys.Control | Keys.A, () => SelectWhere(_ => true, keep: false));
+        Inside(choose, "Select by Pattern...", Keys.Add, () => SelectByPattern(add: true));
+        Inside(choose, "Unselect by Pattern...", Keys.Subtract, () => SelectByPattern(add: false));
+        Inside(choose, "Invert Selection", Keys.Multiply, InvertSelection);
         Sub("Copy to Clipboard", ("Name", () => Copy(e => e.Name), false), ("Full Path", () => Copy(e => e.FullPath), false)).Enabled = Some();
         Later("Commands");
         Line();
@@ -69,6 +75,12 @@ sealed partial class FilePanel
             }
             menu.Items.Add(item);
         }
+        void Inside(ToolStripMenuItem parent, string text, Keys keys, Action run)
+        {
+            var display = keys switch { Keys.Add => "Num +", Keys.Subtract => "Num -", Keys.Multiply => "Num *", _ => "Ctrl+A" };
+            parent.DropDownItems.Add(new ToolStripMenuItem(text, null, (_, _) => run()) { ShortcutKeyDisplayString = display });
+            shortcuts[keys] = (run, () => listing != null);
+        }
         ToolStripMenuItem Sub(string text, params (string Text, Action Run, bool Ticked)[] inside)
         {
             var item = new ToolStripMenuItem(text);
@@ -89,6 +101,53 @@ sealed partial class FilePanel
     }
 
     // ---- what the items do ----
+
+    static string lastPattern = "*.*";
+
+    void SelectByPattern(bool add)
+    {
+        if (TextWindow.Ask(this, scale, add ? "Select by Pattern" : "Unselect by Pattern",
+            "Names to match, such as *.mp3 or *.flac;*.mp3", lastPattern, add ? "Select" : "Unselect") is not string answer || answer.Trim().Length == 0) return;
+        lastPattern = answer.Trim();
+        var masks = lastPattern.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(m => new System.Text.RegularExpressions.Regex(m is "*.*" ? "" : "^" + System.Text.RegularExpressions.Regex.Escape(m).Replace(@"\*", ".*").Replace(@"\?", ".") + "$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            .ToList();
+        bool Matches(Entry e) => masks.Any(m => m.IsMatch(e.Name)); // "*.*" matches every name, as in Windows
+        if (add) SelectWhere(Matches, keep: true);
+        else UnselectWhere(Matches);
+    }
+
+    /// <summary>Selects the entries that match; Parent Directory is never selected.</summary>
+    void SelectWhere(Func<Entry, bool> match, bool keep)
+    {
+        list.BeginUpdate();
+        if (!keep) list.SelectedIndices.Clear();
+        for (var i = 0; i < list.VirtualListSize; i++)
+            if (EntryAt(i) is Entry e && match(e)) list.SelectedIndices.Add(i);
+        list.EndUpdate();
+        list.Focus();
+    }
+
+    void UnselectWhere(Func<Entry, bool> match)
+    {
+        list.BeginUpdate();
+        foreach (var i in list.SelectedIndices.Cast<int>().ToList())
+            if (EntryAt(i) is Entry e && match(e)) list.SelectedIndices.Remove(i);
+        list.EndUpdate();
+        list.Focus();
+    }
+
+    void InvertSelection()
+    {
+        var was = list.SelectedIndices.Cast<int>().ToHashSet();
+        list.BeginUpdate();
+        list.SelectedIndices.Clear();
+        for (var i = 0; i < list.VirtualListSize; i++)
+            if (!was.Contains(i) && EntryAt(i) is Entry) list.SelectedIndices.Add(i);
+        list.EndUpdate();
+        list.Focus();
+    }
 
     string Describe(List<Entry> chosen)
     {
