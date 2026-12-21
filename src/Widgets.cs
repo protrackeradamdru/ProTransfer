@@ -67,13 +67,36 @@ sealed class QueueList : SmoothList
             Columns[3].Width = spare * 24 / 100;
             Columns[0].Width = spare - Columns[1].Width - Columns[3].Width;
         };
-        KeyDown += (_, e) =>
+    }
+
+    public List<int> Chosen() => SelectedIndices.Cast<int>().ToList();
+
+    public void Choose(IEnumerable<int> places)
+    {
+        SelectedIndices.Clear();
+        foreach (var place in places) if (place >= 0 && place < VirtualListSize) SelectedIndices.Add(place);
+    }
+
+    public Action? BeforeShortcut { get; set; }
+
+    /// <summary>The right-click menu's keys work while the list has the focus.</summary>
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (ContextMenuStrip != null && Find(ContextMenuStrip.Items, keyData) is ToolStripMenuItem hit)
         {
-            if (e.KeyCode != Keys.Delete || e.Modifiers != Keys.None) return;
-            queue.Remove(SelectedIndices.Cast<int>().ToList());
-            SelectedIndices.Clear();
-            UpdateNow();
-        };
+            BeforeShortcut?.Invoke(); // greys out what does not apply right now
+            if (hit.Enabled) hit.PerformClick();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+
+        static ToolStripMenuItem? Find(ToolStripItemCollection items, Keys keys)
+        {
+            foreach (var item in items.OfType<ToolStripMenuItem>())
+                if (item.ShortcutKeys == keys && keys != Keys.None) return item;
+                else if (Find(item.DropDownItems, keys) is ToolStripMenuItem inner) return inner;
+            return null;
+        }
     }
 
     public void UpdateNow()

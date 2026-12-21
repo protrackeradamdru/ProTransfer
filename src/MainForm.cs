@@ -45,6 +45,7 @@ sealed class MainForm : Form
         queue.Finished += () => BeginInvoke(AfterQueue);
         queue.Arrived += (onServer, folder, entry) => { lock (arrivals) arrivals.Add((onServer, folder, entry)); };
         queueList = new QueueList(queue, S);
+        queueList.ContextMenuStrip = MakeQueueMenu();
 
         top = Split(Orientation.Vertical, left, right);
         bottom = Split(Orientation.Vertical, queueList, log);
@@ -499,6 +500,81 @@ sealed class MainForm : Form
                 catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { log.Write($"The PC could not be shut down: {e.Message}", LogKind.Problem); }
                 break;
         }
+    }
+
+    // ---- the queue list's right-click menu ----
+
+    ContextMenuStrip MakeQueueMenu()
+    {
+        var menu = new ContextMenuStrip { Renderer = new FlatRenderer() };
+        var start = Item("Transfer Queue", StartQueue, Keys.Control | Keys.Z);
+        var openSource = Item("Open Source Folder", () => OpenQueueFolder(source: true));
+        var openTarget = Item("Open Target Folder", () => OpenQueueFolder(source: false));
+        var openBoth = Item("Open Source and Target Folders", () => { OpenQueueFolder(source: true); OpenQueueFolder(source: false); });
+        var advanced = Sub("Advanced", openSource, openTarget, openBoth);
+        var delete = Item("Delete", () => { queue.Remove(queueList.Chosen()); queueList.SelectedIndices.Clear(); queueList.UpdateNow(); }, Keys.Delete);
+        var move = Sub("Move", Item("To the Top", () => MoveQueue(TransferQueue.Place.Top)), Item("Up", () => MoveQueue(TransferQueue.Place.Up)),
+            Item("Down", () => MoveQueue(TransferQueue.Place.Down)), Item("To the Bottom", () => MoveQueue(TransferQueue.Place.Bottom)));
+        var clearFailed = Item("Clear All Failed", () => { queue.Remove(queue.FailedPlaces()); queueList.SelectedIndices.Clear(); queueList.UpdateNow(); });
+        var failed = Sub("Failed", clearFailed);
+        var clear = Item("Clear", ClearQueue);
+        menu.Items.AddRange([start, new ToolStripSeparator(), advanced, new ToolStripSeparator(), delete, move, failed, new ToolStripSeparator(),
+            Item("Restore...", OpenRestoreQueue, Keys.F11), Item("Load...", LoadQueueFrom, Keys.Control | Keys.L), Item("Save As...", SaveQueueAs, Keys.Control | Keys.S),
+            new ToolStripSeparator(), clear]);
+        void Refresh()
+        {
+            var chosen = queueList.Chosen().Count > 0;
+            start.Enabled = queue.Count > 0 && !queue.IsRunning;
+            advanced.Enabled = openSource.Enabled = openTarget.Enabled = openBoth.Enabled = queueList.Chosen().Count == 1;
+            delete.Enabled = move.Enabled = chosen;
+            failed.Enabled = clearFailed.Enabled = queue.FailedPlaces().Count > 0;
+            clear.Enabled = queue.Count > 0;
+        }
+        menu.Opening += (_, _) => Refresh();
+        queueList.BeforeShortcut = Refresh;
+        return menu;
+
+        static ToolStripMenuItem Item(string name, Action click, Keys keys = Keys.None)
+        {
+            var item = new ToolStripMenuItem(name) { ShortcutKeys = keys };
+            if (keys == Keys.Delete) item.ShortcutKeyDisplayString = "Del";
+            item.Click += (_, _) => click();
+            return item;
+        }
+        static ToolStripMenuItem Sub(string name, params ToolStripItem[] items) => new(name, null, items);
+    }
+
+    void MoveQueue(TransferQueue.Place where)
+    {
+        var now = queue.Move(queueList.Chosen(), where);
+        queueList.UpdateNow();
+        queueList.Choose(now);
+    }
+
+    void ClearQueue()
+    {
+        if (MessageBox.Show(this, "Take everything out of the queue?", "Clear", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button1) != DialogResult.Yes) return;
+        queue.Remove([.. Enumerable.Range(0, queue.Count)]);
+        queueList.SelectedIndices.Clear();
+        queueList.UpdateNow();
+    }
+
+    /// <summary>Shows the folder a queued file comes from or goes to, logging in to its server when needed.</summary>
+    void OpenQueueFolder(bool source)
+    {
+        if (queueList.Chosen() is not [var place] || queue.At(place) is not QueueItem item) return;
+        var onServer = item.Upload != source;
+        var path = item.IsFolder ? (onServer ? item.RemotePath : item.LocalPath)
+            : onServer ? ServerPath.Split(item.RemotePath).Folder : Path.GetDirectoryName(item.LocalPath)!;
+        if (!onServer)
+        {
+            var local = !left.IsServerSide ? left : right;
+            local.SetLocalFolder(path);
+            return;
+        }
+        var server = new[] { left, right }.FirstOrDefault(p => p.IsServerSide && p.Session?.Site.Id == item.Site.Id);
+        if (server != null) server.Open(path);
+        else ServerPanel.Connect(sites.Find(item.Site.Id) ?? item.Site, path);
     }
 
     void OpenSettings()

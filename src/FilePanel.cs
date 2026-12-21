@@ -241,7 +241,7 @@ sealed partial class FilePanel : TableLayoutPanel
     /// Logs in, trying again after the site's retry delay as many times as its retry count allows.
     /// <paramref name="folder"/> is where to carry on after a dropped connection; it is null for a fresh visit.
     /// </summary>
-    async void Connect(Site site, string? folder)
+    public async void Connect(Site site, string? folder)
     {
         if (Secret.Decrypt(site.EncryptedPassword) is not string password)
         {

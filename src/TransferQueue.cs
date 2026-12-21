@@ -143,6 +143,50 @@ sealed partial class TransferQueue
         }
     }
 
+    public enum Place { Top, Up, Down, Bottom }
+
+    /// <summary>Moves items in the list, which is the order they go in. Returns their new places.</summary>
+    public List<int> Move(IReadOnlyCollection<int> places, Place where)
+    {
+        lock (items)
+        {
+            var chosen = places.Where(p => p >= 0 && p < items.Count).Distinct().Order().ToList();
+            var picked = chosen.Select(p => items[p]).ToList();
+            switch (where)
+            {
+                case Place.Up:
+                    for (var i = 0; i < chosen.Count; i++)
+                        if (chosen[i] > 0 && (i == 0 || chosen[i - 1] != chosen[i] - 1))
+                        {
+                            (items[chosen[i] - 1], items[chosen[i]]) = (items[chosen[i]], items[chosen[i] - 1]);
+                            chosen[i]--;
+                        }
+                    break;
+                case Place.Down:
+                    for (var i = chosen.Count - 1; i >= 0; i--)
+                        if (chosen[i] < items.Count - 1 && (i == chosen.Count - 1 || chosen[i + 1] != chosen[i] + 1))
+                        {
+                            (items[chosen[i] + 1], items[chosen[i]]) = (items[chosen[i]], items[chosen[i] + 1]);
+                            chosen[i]++;
+                        }
+                    break;
+                default:
+                    foreach (var item in picked) items.Remove(item);
+                    if (where == Place.Top) items.InsertRange(0, picked);
+                    else items.AddRange(picked);
+                    break;
+            }
+            Changed();
+            return picked.Select(i => items.IndexOf(i)).ToList();
+        }
+    }
+
+    /// <summary>The places of the items that failed.</summary>
+    public List<int> FailedPlaces()
+    {
+        lock (items) return [.. Enumerable.Range(0, items.Count).Where(i => items[i].State == ItemState.Failed)];
+    }
+
     static long Weight(QueueItem item) => item.Size + PerFile;
 
     /// <summary>Only while holding the list.</summary>
@@ -163,7 +207,7 @@ sealed partial class TransferQueue
         lock (items)
         {
             if (running != null) return Task.CompletedTask;
-            foreach (var item in items) (item.State, item.Failing) = (ItemState.Waiting, false);
+            foreach (var item in items) (item.State, item.Failing, item.Retries) = (ItemState.Waiting, false, 0);
             if (items.Count == 0) return Task.CompletedTask;
             weightDone = sizeDone = 0;
             weightLeft = items.Sum(Weight);
