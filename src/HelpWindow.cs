@@ -66,6 +66,8 @@ sealed class HelpWindow : Form
             ("Settings (F6)", null),
             ("•", "Look: light, dark or the same as Windows."),
             ("•", "Transfers, confirmations, starting folder and the log file."),
+            ("•", "Skip List: names of files and folders that are never sent or fetched. Capital letters count."),
+            ("•", "Speed limit (on the Transfers page): a slider from 10% to 100% of your top speed."),
             ("", ""),
             ("Moving to a new PC", null),
             ("•", "Options > Back Up Sites and Settings saves everything in one file, locked with a password you choose."),
