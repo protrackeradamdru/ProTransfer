@@ -34,6 +34,7 @@ sealed class MainForm : Form
             panel.TransferWanted += startNow => Transfer(panel, startNow);
             panel.ViewWanted += entry => View(panel, entry);
             panel.EditWanted += entry => Edit(panel, entry);
+            panel.Moved += (from, to) => KeepInStep(panel, from, to);
             panel.StartWanted += StartQueue;
             panel.PauseWanted += PauseQueue;
             panel.StateChanged += UpdateTransferButtons;
@@ -530,6 +531,28 @@ sealed class MainForm : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
+    // ---- synchronized browsing ----
+
+    bool syncing;
+    ToolStripMenuItem? syncItem;
+
+    void ToggleSync()
+    {
+        syncing = !syncing;
+        syncItem!.Checked = syncing;
+        log.Write(syncing ? "Synchronized browsing is on: going into a folder or up on one side does the same on the other" : "Synchronized browsing is off", LogKind.Command);
+    }
+
+    /// <summary>When one side goes into a folder, the other goes into the folder of the same name; when one goes up, so does the other.</summary>
+    void KeepInStep(FilePanel moved, string from, string to)
+    {
+        if (!syncing) return;
+        var other = moved == left ? right : left;
+        if (other.Folder is not string there) return;
+        if (moved.Split(to) is var (toParent, name) && toParent == from) other.Follow(other.Join(there, name));
+        else if (moved.Split(from) is var (fromParent, _) && fromParent == to) other.FollowUp();
+    }
+
     // ---- when the queue finishes ----
 
     enum AfterFinish { Nothing, Disconnect, Close, Sleep, ShutDown }
@@ -706,7 +729,8 @@ sealed class MainForm : Form
             Item("Save Queue...", SaveQueueAs), Item("Load Queue...", LoadQueueFrom), Item("Restore Queue...", OpenRestoreQueue));
         Add("Commands");
         Add("Tools");
-        Add("Directory", Item("Parent Directory", () => active.GoUp()), Item("Refresh", () => active.Reload(), Keys.F5));
+        syncItem = Item("Synchronized Browsing", ToggleSync);
+        Add("Directory", Item("Parent Directory", () => active.GoUp()), Item("Refresh", () => active.Reload(), Keys.F5), new ToolStripSeparator(), syncItem);
         Add("View");
         Add("Help");
         return menu;
