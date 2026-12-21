@@ -318,11 +318,13 @@ sealed partial class TransferQueue
                 catch (ServerException e) when (e.Lost)
                 {
                     Uncount();
-                    bool others;
+                    bool others, giveUp;
                     lock (items)
                     {
                         others = crew.Connected > 0;
-                        if (++drops > 1)
+                        // A file that loses the connection every time is not tried for ever.
+                        giveUp = ++drops > Math.Max(1, crew.Site.RetryCount) || e.Hopeless;
+                        if (giveUp)
                         {
                             if (others) crew.Lost++;
                             else shift.Halted = true;
@@ -331,9 +333,8 @@ sealed partial class TransferQueue
                         else item.State = ItemState.Waiting;
                         Changed();
                     }
-                    // One fresh login is tried. Anything more comes with a later piece.
-                    log($"{item.Name}: {e.Message}. " + (drops == 1 ? "Trying once more" : others ? "Going on with one connection fewer" : "The queue has stopped"), LogKind.Problem);
-                    if (drops > 1) return;
+                    log($"{item.Name}: {e.Message}. " + (!giveUp ? "Connecting again" : others ? "Going on with one connection fewer" : "The queue has stopped"), LogKind.Problem);
+                    if (giveUp) return;
                 }
                 catch (Exception e) when (e is ServerException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
                 {
@@ -404,25 +405,34 @@ sealed partial class TransferQueue
             }
             if (extra)
             {
-                // Extra ones can log in side by side. One that is turned down is simply done without.
+                // Extra ones can log in side by side. One the server turns down is simply done without; one that
+                // cannot reach it waits and tries again, as the first one does.
                 crew.FirstLogin.Release();
                 holding = false;
-                var fresh = makeSession(crew.Site, label);
-                try
+                for (var attempt = 1; ; attempt++)
                 {
-                    await fresh.Connect(shift.Stop);
-                    Settled(true);
-                    return (fresh, false);
-                }
-                catch (Exception e)
-                {
-                    fresh.Dispose();
-                    Settled(false);
-                    if (e is ServerException) return default;
-                    throw;
+                    var fresh = makeSession(crew.Site, label);
+                    try
+                    {
+                        await fresh.Connect(shift.Stop);
+                        Settled(true);
+                        return (fresh, false);
+                    }
+                    catch (ServerException e) when (!e.Answered && !e.Hopeless && attempt <= crew.Site.RetryCount && !shift.Halted)
+                    {
+                        fresh.Dispose();
+                        await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, crew.Site.RetryDelay)), shift.Stop);
+                    }
+                    catch (Exception e)
+                    {
+                        fresh.Dispose();
+                        Settled(false, turnedDown: e is ServerException { Answered: true });
+                        if (e is ServerException) return default;
+                        throw;
+                    }
                 }
             }
-            for (var again = false; ; again = true)
+            for (var attempt = 1; ; attempt++)
             {
                 try
                 {
@@ -437,8 +447,15 @@ sealed partial class TransferQueue
                 }
                 catch (ServerException e)
                 {
-                    log($"{e.Message}. {(again ? "The queue has stopped" : "Trying once more")}", LogKind.Problem);
-                    if (!again) continue;
+                    // Waits the site's retry delay between tries, as many times as its retry count allows.
+                    var (count, delay) = (crew.Site.RetryCount, Math.Max(1, crew.Site.RetryDelay));
+                    var last = attempt > count || e.Hopeless;
+                    log($"{e.Message}. {(last ? "The queue has stopped" : $"Trying again in {ServerException.Seconds(delay)} ({attempt} of {count})")}", LogKind.Problem);
+                    if (!last)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(delay), shift.Stop);
+                        continue;
+                    }
                     lock (items) shift.Halted = true;
                     return default;
                 }
@@ -446,14 +463,14 @@ sealed partial class TransferQueue
         }
         finally { if (holding) crew.FirstLogin.Release(); }
 
-        void Settled(bool joined)
+        void Settled(bool joined, bool turnedDown = false)
         {
             var say = 0;
             lock (items)
             {
                 crew.Joining--;
                 if (joined) crew.Connected++;
-                else (crew.Lost, crew.TurnedDown) = (crew.Lost + 1, true);
+                else (crew.Lost, crew.TurnedDown) = (crew.Lost + 1, crew.TurnedDown || turnedDown);
                 if (crew.Joining == 0 && crew.TurnedDown) (say, crew.TurnedDown) = (crew.Connected, false);
                 Changed();
             }
@@ -512,12 +529,17 @@ sealed partial class TransferQueue
             await fresh.Connect(stop);
             return (fresh, false);
         }
-        catch (ServerException e)
+        catch (ServerException e) when (e.Answered) // turned down, not out of reach
         {
             fresh.Dispose();
             if (findOpenSession(site) is not { IsConnected: true } open) throw;
             log($"A second login was not possible ({e.Message}), so the first one is shared", LogKind.Command);
             return (open, true);
+        }
+        catch (ServerException)
+        {
+            fresh.Dispose();
+            throw;
         }
     }
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using FluentFTP;
+using FluentFTP.Client.BaseClient;
 using FluentFTP.Streams;
 
 namespace ProTransfer;
@@ -139,6 +140,7 @@ sealed partial class ServerSession
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OpenDataStreamAsync")]
     static extern Task<FtpDataStream> OpenData(AsyncFtpClient client, string command, long restart, CancellationToken token);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_stream")] static extern ref FtpSocketStream? ControlOf(BaseFtpClient client);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_socket")] static extern ref Socket? SocketOf(FtpSocketStream stream);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_sslStream")] static extern ref FtpSslStream? SecureOf(FtpSocketStream stream);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_customStream")] static extern ref IFtpStream? CustomOf(FtpSocketStream stream);
@@ -171,11 +173,38 @@ sealed partial class ServerSession
     {
         client.LastReplies = null; // so that an older reply cannot be mistaken for this one
         client.Config.ReadTimeout = 120000; // a server may still be writing a big file to its disk
-        try { await stream.CloseAsync(token); }
-        finally { client.Config.ReadTimeout = Patience; }
+        // That long wait is cut short if the server hangs up meanwhile, as when it is switched off.
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var gone = false;
+        var watcher = Task.Run(async () =>
+        {
+            while (true)
+            {
+                await Task.Delay(1000, watch.Token);
+                if (!HungUp()) continue;
+                gone = true;
+                watch.Cancel();
+                return;
+            }
+        });
+        try { await stream.CloseAsync(watch.Token); }
+        catch (OperationCanceledException) when (gone) { throw new IOException("The server hung up"); }
+        finally
+        {
+            watch.Cancel();
+            client.Config.ReadTimeout = Patience;
+            try { await watcher; } catch (OperationCanceledException) { }
+        }
         var last = client.LastReply;
         if (last.Type != FtpResponseType.PositiveCompletion)
             throw new TimeoutException("The server never confirmed the file");
+    }
+
+    /// <summary>Whether the server has closed the login's own connection: it reads as ready, with nothing to read.</summary>
+    bool HungUp()
+    {
+        try { return ControlOf(client) is not FtpSocketStream control || SocketOf(control) is not Socket socket || socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0; }
+        catch (Exception e) when (e is ObjectDisposedException or SocketException) { return true; }
     }
 
     static async Task Abandon(FtpDataStream stream)

@@ -9,7 +9,7 @@ var said = new System.Collections.Concurrent.ConcurrentQueue<string>();
 void Log(string text, LogKind kind) { said.Enqueue(text); lock (said) File.AppendAllText("/tmp/said.txt", $"{DateTime.Now:HH:mm:ss.fff} {kind} {text}\n");  if (!quiet || kind is LogKind.Problem or LogKind.Finished) Console.WriteLine($"  {kind,-8} {text}"); }
 ServerSession Make(Site s, bool proven = false) => new(s, "practice", Log, _ => CertificateAnswer.TrustAlways, proven);
 
-using var session = Make(site);
+var session = Make(site);
 try
 {
     await session.Connect(default);
@@ -281,7 +281,9 @@ async Task Many(string work, int threads, int allowed)
         Console.WriteLine($"     after cutting connections: {queue.Count} left in the queue");
         for (var i = 0; i < 8 && queue.Count > 0; i++) { await Task.Delay(1000); await Watch(); }
         Check($"connections cut half way: everything arrived (asked {asked})", queue.Count == 0 && asked == 0);
-        if (!session.IsConnected) { Console.WriteLine("     (browsing login was cut too)"); return; }
+        session.Dispose(); // the test's own browsing login has no reconnecting of its own
+        session = Make(known, proven: true);
+        await session.Connect(default);
         foreach (var d in Directory.GetDirectories(back)) Directory.Delete(d, true);
         await Collector.Downloads((await session.List(remote + "/again", default)).Entries, back, remote + "/again", session, queue.Add, Log, default);
         await Watch();

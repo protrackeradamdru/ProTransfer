@@ -21,6 +21,12 @@ sealed class ServerException(string message, bool lost) : Exception(message)
 {
     /// <summary>True when the connection is gone as well.</summary>
     public bool Lost { get; } = lost;
+    /// <summary>Trying again would not help, as when the password was not accepted.</summary>
+    public bool Hopeless { get; init; }
+    /// <summary>The server itself said no, as when it allows no more logins. Otherwise it could not be reached at all.</summary>
+    public bool Answered { get; init; }
+
+    public static string Seconds(int count) => count == 1 ? "1 second" : $"{count} seconds";
 }
 
 /// <summary>One login to one server. No window code here, so it can be tested on its own.</summary>
@@ -301,9 +307,22 @@ sealed partial class ServerSession : IDisposable
         {
             var refused = e is FtpCommandException and not FtpAuthenticationException && client.IsConnected;
             if (!refused) Close();
-            throw new ServerException(Explain(e), lost: !refused);
+            throw new ServerException(Explain(e), lost: !refused) { Hopeless = IsHopeless(e), Answered = Has<FtpCommandException>(e) };
         }
         finally { gate.Release(); }
+    }
+
+    static bool Has<T>(Exception e) where T : Exception
+    {
+        for (var inner = e; inner != null; inner = inner.InnerException) if (inner is T) return true;
+        return false;
+    }
+
+    bool IsHopeless(Exception e)
+    {
+        for (var inner = e; inner != null; inner = inner.InnerException)
+            if (inner is FtpAuthenticationException or FtpSecurityNotAvailableException or AuthenticationException) return true;
+        return refusedCertificate;
     }
 
     string Explain(Exception e)

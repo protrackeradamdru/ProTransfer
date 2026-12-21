@@ -235,7 +235,13 @@ sealed partial class FilePanel : TableLayoutPanel
 
     void Log(string text, LogKind kind) => log.Write($"[{side}] {text}", kind);
 
-    public async void Connect(Site site)
+    public void Connect(Site site) => Connect(site, null);
+
+    /// <summary>
+    /// Logs in, trying again after the site's retry delay as many times as its retry count allows.
+    /// <paramref name="folder"/> is where to carry on after a dropped connection; it is null for a fresh visit.
+    /// </summary>
+    async void Connect(Site site, string? folder)
     {
         if (site.Connection == ConnectionType.Sftp) { Log("SFTP is not built yet", LogKind.Problem); return; }
         if (Secret.Decrypt(site.EncryptedPassword) is not string password)
@@ -247,33 +253,50 @@ sealed partial class FilePanel : TableLayoutPanel
         if (!serverSide) ShowSide(server: true);
         totals.Set("0 Files, 0 Folders, 0 Total (0 bytes)", $"Connecting to {site.Name}");
 
-        var fresh = new ServerSession(site, password, Log, AskAboutCertificate);
-        fresh.Lost += reason => { if (IsHandleCreated) BeginInvoke(() => LostConnection(fresh, reason)); };
-        session = fresh;
-        serverPath = "/";
         using var stopper = StartWork();
         try
         {
-            await Task.Run(() => fresh.Connect(stopper.Token));
-            Listing found;
-            try { found = await Task.Run(() => fresh.List(site.RemotePath, stopper.Token)); }
-            catch (ServerException e) when (!e.Lost && site.RemotePath.Length > 0)
+            for (var attempt = 1; ; attempt++)
             {
-                found = await Task.Run(() => fresh.List("", stopper.Token)); // the saved folder has gone
+                var fresh = new ServerSession(site, password, Log, AskAboutCertificate);
+                fresh.Lost += reason => { if (IsHandleCreated) BeginInvoke(() => LostConnection(fresh, reason)); };
+                session = fresh;
+                serverPath = "/";
+                try
+                {
+                    await Task.Run(() => fresh.Connect(stopper.Token));
+                    var wanted = folder ?? site.RemotePath;
+                    Listing found;
+                    try { found = await Task.Run(() => fresh.List(wanted, stopper.Token)); }
+                    catch (ServerException e) when (!e.Lost && wanted.Length > 0)
+                    {
+                        found = await Task.Run(() => fresh.List("", stopper.Token)); // the folder has gone
+                    }
+                    if (session != fresh) return;
+                    serverPath = found.Path;
+                    if (serverSide)
+                    {
+                        readNumber++;
+                        Folders.Sort(found.Entries, sortBy, descending);
+                        ShowListing(found, [], null, 0);
+                        pathBox.Text = serverPath;
+                    }
+                    if (folder == null) Connected?.Invoke(fresh.Site);
+                    return;
+                }
+                catch (ServerException e) when (e.Lost && !e.Hopeless && attempt <= site.RetryCount && session == fresh)
+                {
+                    var delay = Math.Max(1, site.RetryDelay);
+                    Log($"{e.Message}. Trying again in {ServerException.Seconds(delay)} ({attempt} of {site.RetryCount})", LogKind.Problem);
+                    fresh.Dispose();
+                    totals.Set("0 Files, 0 Folders, 0 Total (0 bytes)", $"Connecting to {site.Name}");
+                    await Task.Delay(TimeSpan.FromSeconds(delay), stopper.Token);
+                }
+                catch (OperationCanceledException) { LostConnection(fresh, "Stopped", connectAgain: false); return; }
+                catch (ServerException e) { LostConnection(fresh, e.Message, connectAgain: false); return; }
             }
-            if (session != fresh) return;
-            serverPath = found.Path;
-            if (serverSide)
-            {
-                readNumber++;
-                Folders.Sort(found.Entries, sortBy, descending);
-                ShowListing(found, [], null, 0);
-                pathBox.Text = serverPath;
-            }
-            Connected?.Invoke(fresh.Site);
         }
-        catch (OperationCanceledException) { LostConnection(fresh, "Stopped"); }
-        catch (ServerException e) { LostConnection(fresh, e.Message); }
+        catch (OperationCanceledException) { if (session is ServerSession waiting) LostConnection(waiting, "Stopped", connectAgain: false); }
         finally { EndWork(stopper); }
     }
 
@@ -302,11 +325,20 @@ sealed partial class FilePanel : TableLayoutPanel
         ClearServer();
     }
 
-    void LostConnection(ServerSession which, string reason)
+    /// <param name="connectAgain">The connection dropped by itself, so it is made again and this side carries on where it was.</param>
+    void LostConnection(ServerSession which, string reason, bool connectAgain = true)
     {
         if (session != which) return;
-        Log(reason, LogKind.Problem);
+        var (site, folder) = (which.SiteForMore, serverPath);
         which.Dispose();
+        if (connectAgain && site.RetryCount > 0)
+        {
+            Log($"{reason}. Connecting again", LogKind.Problem);
+            session = null;
+            Connect(site, folder);
+            return;
+        }
+        Log(reason, LogKind.Problem);
         ClearServer();
     }
 
@@ -380,7 +412,7 @@ sealed partial class FilePanel : TableLayoutPanel
             ShowListing(found, keepSelected, keepFocus, keepTop);
             pathBox.Text = found.Path;
         }
-        catch (OperationCanceledException) { if (server != null) LostConnection(server, "Stopped, so the connection was closed"); }
+        catch (OperationCanceledException) { if (server != null) LostConnection(server, "Stopped, so the connection was closed", connectAgain: false); }
         catch (ServerException e) when (e.Lost) { LostConnection(server!, e.Message); }
         catch (Exception e) when (e is ServerException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {

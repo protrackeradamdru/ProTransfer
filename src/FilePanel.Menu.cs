@@ -100,7 +100,7 @@ sealed partial class FilePanel
         if (session is not ServerSession server || working != null) return;
         using var stopper = StartWork();
         try { await Task.Run(() => work(server, stopper.Token)); }
-        catch (OperationCanceledException) { LostConnection(server, "Stopped, so the connection was closed"); }
+        catch (OperationCanceledException) { LostConnection(server, "Stopped, so the connection was closed", connectAgain: false); }
         catch (ServerException e) when (e.Lost) { LostConnection(server, e.Message); }
         catch (ServerException e) { Log(e.Message, LogKind.Problem); }
         finally { EndWork(stopper); }
