@@ -29,6 +29,9 @@ sealed class QueueItem
     /// <summary>Why it failed, when it did.</summary>
     public string Problem { get; set; } = "";
 
+    /// <summary>How many times it has been tried again after failing.</summary>
+    public int Retries { get; set; }
+
     /// <summary>When it goes in parts over several connections at once: the parts, and the date to give it at the end.</summary>
     public List<Part>? Parts;
     public DateTime? KeepDate;
@@ -96,6 +99,9 @@ sealed partial class TransferQueue
     }
 
     // ---- the list ----
+
+    /// <summary>The program's settings, for retries and stalled transfers.</summary>
+    public AppSettings Settings { get; set; } = new();
 
     public int Count { get { lock (items) return items.Count; } }
     public QueueItem? At(int index) { lock (items) return index >= 0 && index < items.Count ? items[index] : null; }
@@ -339,6 +345,15 @@ sealed partial class TransferQueue
                     log($"{item.Name}: {e.Message}. " + (!giveUp ? "Connecting again" : others ? "Going on with one connection fewer" : "The queue has stopped"), LogKind.Problem);
                     if (giveUp) return;
                 }
+                catch (Exception e) when (e is ServerException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException
+                    && piece is not Part && !Lasting(e) && item.Retries < (item.Upload ? Settings.RetryUploads : Settings.RetryDownloads) && !shift.Halted)
+                {
+                    // Something passing, such as the server cutting a file off. The file goes back in the queue to be tried again.
+                    item.Retries++;
+                    log($"{item.Name}: {e.Message.ReplaceLineEndings(" ")}. Trying again ({item.Retries} of {(item.Upload ? Settings.RetryUploads : Settings.RetryDownloads)})", LogKind.Problem);
+                    lock (items) item.State = ItemState.Waiting;
+                    drops = 0;
+                }
                 catch (Exception e) when (e is ServerException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
                 {
                     log($"{item.Name}: {e.Message.ReplaceLineEndings(" ")}", LogKind.Problem);
@@ -546,6 +561,48 @@ sealed partial class TransferQueue
         }
     }
 
+    /// <summary>
+    /// Runs a transfer, and starts it again by way of a fresh login when no data has moved for the set number of seconds.
+    /// </summary>
+    async Task<T> Watched<T>(Func<long> progress, CancellationToken stop, Func<CancellationToken, Task<T>> move)
+    {
+        var limit = Settings.StallSeconds;
+        if (limit <= 0) return await move(stop);
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var stalled = false;
+        var watcher = Task.Run(async () =>
+        {
+            var (last, since) = (progress(), DateTime.UtcNow);
+            while (true)
+            {
+                try { await Task.Delay(1000, watch.Token); }
+                catch (OperationCanceledException) { return; }
+                var now = progress();
+                if (now != last) (last, since) = (now, DateTime.UtcNow);
+                else if (DateTime.UtcNow - since >= TimeSpan.FromSeconds(limit))
+                {
+                    stalled = true;
+                    watch.Cancel();
+                    return;
+                }
+            }
+        });
+        try { return await move(watch.Token); }
+        catch (OperationCanceledException) when (stalled && !stop.IsCancellationRequested)
+        {
+            throw new ServerException($"No data for {ServerException.Seconds(limit)}", lost: true);
+        }
+        finally
+        {
+            watch.Cancel();
+            await watcher;
+        }
+    }
+
+    /// <summary>A no from the server, or a missing or locked file here, would only happen again.</summary>
+    static bool Lasting(Exception e) => e is ServerException { Lasting: true } or FileNotFoundException or DirectoryNotFoundException
+        or UnauthorizedAccessException or NotSupportedException or ArgumentException;
+
     // ---- one item ----
 
     async Task<Outcome> Process(QueueItem item, ServerSession link, Crew crew, Shift shift)
@@ -565,13 +622,13 @@ sealed partial class TransferQueue
         if (item.Upload)
         {
             var file = new FileInfo(item.LocalPath);
-            if (!file.Exists) throw new IOException("The file is no longer there");
+            if (!file.Exists) throw new FileNotFoundException("The file is no longer there");
             (size, date) = (file.Length, file.LastWriteTimeUtc);
             there = await link.SizeOf(item.RemotePath, stop);
         }
         else
         {
-            size = await link.SizeOf(item.RemotePath, stop) ?? throw new IOException("The file is no longer on the server");
+            size = await link.SizeOf(item.RemotePath, stop) ?? throw new FileNotFoundException("The file is no longer on the server");
             date = await link.DateOf(item.RemotePath, stop);
             var file = new FileInfo(item.LocalPath);
             there = file.Exists ? file.Length : null;
@@ -649,9 +706,9 @@ sealed partial class TransferQueue
             async Task<(long, long?)> Measure() => (item.Upload ? done : size,
                 item.Upload ? await link.SizeOf(item.RemotePath, stop) : new FileInfo(item.LocalPath).Length);
 
-            Task<long> Move(long from) => item.Upload
-                ? link.Upload(item.LocalPath, item.RemotePath, from, Report, stop)
-                : link.Download(item.RemotePath, item.LocalPath, from, Report, stop);
+            Task<long> Move(long from) => Watched(() => item.Done, stop, token => item.Upload
+                ? link.Upload(item.LocalPath, item.RemotePath, from, Report, token)
+                : link.Download(item.RemotePath, item.LocalPath, from, Report, token));
 
             void Report(long now)
             {

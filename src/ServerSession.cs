@@ -26,6 +26,8 @@ sealed class ServerException(string message, bool lost) : Exception(message)
     public bool Hopeless { get; init; }
     /// <summary>The server itself said no, as when it allows no more logins. Otherwise it could not be reached at all.</summary>
     public bool Answered { get; init; }
+    /// <summary>The server gave a lasting no, such as "no such file" or "not allowed", so trying the same file again would not help.</summary>
+    public bool Lasting { get; init; }
 
     public static string Seconds(int count) => count == 1 ? "1 second" : $"{count} seconds";
 }
@@ -308,7 +310,7 @@ sealed partial class ServerSession : IDisposable
         {
             var refused = e is FtpCommandException and not FtpAuthenticationException && client.IsConnected || SftpRefused(e);
             if (!refused) Close();
-            throw new ServerException(Explain(e), lost: !refused) { Hopeless = IsHopeless(e), Answered = Has<FtpCommandException>(e) || SftpTurnedDown(e) };
+            throw new ServerException(Explain(e), lost: !refused) { Hopeless = IsHopeless(e), Answered = Has<FtpCommandException>(e) || SftpTurnedDown(e), Lasting = IsLasting(e) };
         }
         finally { gate.Release(); }
     }
@@ -316,6 +318,14 @@ sealed partial class ServerSession : IDisposable
     static bool Has<T>(Exception e) where T : Exception
     {
         for (var inner = e; inner != null; inner = inner.InnerException) if (inner is T) return true;
+        return false;
+    }
+
+    /// <summary>FTP replies starting with 5 are lasting; those starting with 4 mean "not right now".</summary>
+    static bool IsLasting(Exception e)
+    {
+        for (var inner = e; inner != null; inner = inner.InnerException)
+            if (inner is FtpCommandException { CompletionCode: ['5', ..] } or Renci.SshNet.Common.SftpPathNotFoundException or Renci.SshNet.Common.SftpPermissionDeniedException) return true;
         return false;
     }
 

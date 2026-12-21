@@ -28,6 +28,8 @@ try
             catch (ServerException e) { Console.WriteLine($"SAID: {e.Message} (lost={e.Lost}, connected={session.IsConnected})"); }
         }
     }
+    else if (args[3] == "retry") await Retry(args[4]);
+    else if (args[3] == "stall") await Stall(args[4], args[5]);
     else if (args[3] == "parts") await Parts(args[4], int.Parse(args[5]));
     else if (args[3] == "many") await Many(args[4], int.Parse(args[5]), int.Parse(args[6]));
     else await Transfers(args[4], args.Length > 5 ? int.Parse(args[5]) : 1);
@@ -387,4 +389,79 @@ async Task Parts(string work, int threads)
     File.WriteAllLines("/tmp/said.txt", said);
     var whole = (await session.List(home, default)).Entries.First(e => e.FullPath == remote);
     await session.Delete(whole, default);
+}
+
+// Against the flaky practice server: "cut" files are cut off once with 425, "deny" files always get 550.
+async Task Retry(string work)
+{
+    await session.List("", default);
+    var known = session.SiteForMore;
+    void Check(string what, bool good) => Console.WriteLine($"{(good ? "PASS" : "**** FAIL")} {what}");
+    var source = Path.Combine(work, "rsource");
+    var back = Path.Combine(work, "rback");
+    foreach (var d in new[] { source, back }) { if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); }
+    var random = new Random(3);
+    foreach (var (name, size) in new[] { ("cut one.bin", 2_000_000), ("cut two.bin", 300_000), ("deny me.bin", 1000), ("fine.bin", 5000) })
+    {
+        var bytes = new byte[size];
+        random.NextBytes(bytes);
+        File.WriteAllBytes(Path.Combine(source, name), bytes);
+    }
+    var remote = ServerPath.Join(home, $"retry-{Guid.NewGuid():N}"[..14]);
+    await session.MakeFolder(remote, default);
+    var queue = new TransferQueue((s, _) => Make(s, proven: true), _ => 2, s => session, Log, q => new ExistsAnswer(WhenExists.Overwrite, true));
+    said.Clear();
+
+    await Collector.Uploads(Folders.Read(source).Entries, source, remote, known, queue.Add, Log, default);
+    await queue.Start();
+    var names = (await session.List(remote, default)).Entries.Select(e => e.Name).ToHashSet();
+    Check($"files cut off once were tried again and arrived ({string.Join(", ", names)})", names.SetEquals(["cut one.bin", "cut two.bin", "fine.bin"]));
+    Check("the log says it is trying again", said.Count(t => t.Contains("Trying again (1 of 3)")) == 2);
+    Check("a file the server refuses is not tried again", queue.Count == 1 && queue.At(0)!.Name == "deny me.bin" && queue.At(0)!.State == ItemState.Failed && queue.At(0)!.Retries == 0);
+    queue.Remove([.. Enumerable.Range(0, queue.Count)]);
+
+    await Collector.Downloads((await session.List(remote, default)).Entries, back, remote, session, queue.Add, Log, default);
+    await queue.Start();
+    var same = new[] { "cut one.bin", "cut two.bin", "fine.bin" }.All(n => File.Exists(Path.Combine(back, n)) && File.ReadAllBytes(Path.Combine(back, n)).SequenceEqual(File.ReadAllBytes(Path.Combine(source, n))));
+    Check("downloads cut off once came back identical", same && queue.Count == 0);
+
+    // with retries turned off, a cut-off file is left as failed
+    File.Copy(Path.Combine(source, "fine.bin"), Path.Combine(source, "cut three.bin"));
+    queue.Settings = queue.Settings with { RetryUploads = 0 };
+    await Collector.Uploads(Folders.Read(source).Entries.Where(e => e.Name == "cut three.bin").ToList(), source, remote, known, queue.Add, Log, default);
+    await queue.Start();
+    Check("with retries off it is left as failed", queue.Count == 1 && queue.At(0)!.State == ItemState.Failed);
+}
+
+// Freezes the server part way through a download with the given command, and expects the transfer to be started again.
+async Task Stall(string work, string freeze)
+{
+    await session.List("", default);
+    void Check(string what, bool good) => Console.WriteLine($"{(good ? "PASS" : "**** FAIL")} {what}");
+    var back = Path.Combine(work, "sback");
+    if (Directory.Exists(back)) Directory.Delete(back, true);
+    Directory.CreateDirectory(back);
+    var source = Path.Combine(work, "ssource");
+    Directory.CreateDirectory(source);
+    var film = Path.Combine(source, "stall film.bin");
+    if (!File.Exists(film)) { var b = new byte[60_000_000]; new Random(9).NextBytes(b); File.WriteAllBytes(film, b); }
+    var remote = ServerPath.Join(home, $"stall-{Guid.NewGuid():N}"[..14]);
+    await session.MakeFolder(remote, default);
+    var queue = new TransferQueue((s, _) => Make(s, proven: true), _ => 1, s => session, Log, q => new ExistsAnswer(WhenExists.Overwrite, true));
+    queue.Settings = queue.Settings with { StallSeconds = 5 };
+    await Collector.Uploads(Folders.Read(source).Entries, source, remote, site, queue.Add, Log, default);
+    await queue.Start();
+    said.Clear();
+    await Collector.Downloads((await session.List(remote, default)).Entries, back, remote, session, queue.Add, Log, default);
+    var freezer = Task.Run(async () =>
+    {
+        await Task.Delay(2000);
+        System.Diagnostics.Process.Start("bash", ["-c", freeze]).WaitForExit();
+    });
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    await queue.Start();
+    await freezer;
+    var same = File.Exists(Path.Combine(back, "stall film.bin")) && File.ReadAllBytes(Path.Combine(back, "stall film.bin")).SequenceEqual(File.ReadAllBytes(film));
+    Check($"a frozen download was noticed and started again ({clock.Elapsed.TotalSeconds:0} s)", said.Any(t => t.Contains("No data for 5 seconds")));
+    Check("and it arrived identical", same && queue.Count == 0);
 }

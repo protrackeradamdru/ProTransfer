@@ -174,9 +174,9 @@ sealed partial class TransferQueue
         }
         var from = part.From + start;
         var length = part.Length - start;
-        var done = item.Upload
-            ? await link.UploadPart(item.LocalPath, item.TempPath, from, length, Report, shift.Stop)
-            : await link.DownloadPart(item.RemotePath, item.TempPath, from, length, part.From + part.Length == item.Size, Report, shift.Stop);
+        var done = await Watched(() => part.Done, shift.Stop, token => item.Upload
+            ? link.UploadPart(item.LocalPath, item.TempPath, from, length, Report, token)
+            : link.DownloadPart(item.RemotePath, item.TempPath, from, length, part.From + part.Length == item.Size, Report, token));
         if (done != length) throw new IOException($"A part came to {done} bytes instead of {length}");
 
         lock (items)

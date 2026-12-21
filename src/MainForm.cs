@@ -5,6 +5,7 @@ sealed class MainForm : Form
     readonly FilePanel left, right;
     readonly SplitContainer rows, top, bottom;
     readonly SiteStore sites = new();
+    readonly SettingsStore settings = new();
     FilePanel active;
 
     public MainForm()
@@ -59,6 +60,8 @@ sealed class MainForm : Form
         Activate(left);
 
         if (sites.Load() is string problem) log.Write(problem, LogKind.Problem);
+        settings.Load();
+        queue.Settings = settings.Current;
         beat.Tick += (_, _) => Beat();
         beat.Start();
     }
@@ -445,12 +448,21 @@ sealed class MainForm : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
+    void OpenSettings()
+    {
+        using var window = new SettingsWindow(S, settings.Current);
+        if (window.ShowDialog(this) != DialogResult.OK || window.Result == settings.Current) return;
+        try { settings.Save(window.Result); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"The settings could not be saved: {e.Message}", LogKind.Problem); return; }
+        queue.Settings = settings.Current;
+    }
+
     MenuStrip MakeMenu()
     {
         var menu = new MenuStrip { Renderer = new FlatRenderer(), Padding = new Padding(0, S(2), 0, S(2)) };
         Add("Session", Item("Quick Connect", () => OpenQuickConnect(ServerPanel), Keys.F8), Item("Disconnect", () => ServerPanel.Disconnect()), new ToolStripSeparator(), Item("Exit", Close));
         Add("Sites", Item("Site Manager", OpenSiteManager));
-        Add("Options");
+        Add("Options", Item("Settings...", OpenSettings, Keys.F6));
         Add("Queue", Item("Start", StartQueue), Item("Pause", PauseQueue), new ToolStripSeparator(), Item("Save Queue...", SaveQueueAs), Item("Load Queue...", LoadQueueFrom), Item("Restore Queue...", OpenRestoreQueue));
         Add("Commands");
         Add("Tools");
