@@ -177,6 +177,27 @@ class SmoothList : ListView
         base.OnHandleCreated(e);
         Native.UseExplorerLook(this);
     }
+
+    /// <summary>
+    /// Windows draws faint lines down the empty part of a list in its dark style, so that part is painted
+    /// over in the list's own colour once Windows has drawn.
+    /// </summary>
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg != 0x000F || !Theme.Dark || View != View.Details) return; // WM_PAINT
+        var top = 0;
+        if (VirtualListSize > 0)
+        {
+            var last = Math.Min(VirtualListSize - 1, (TopItem?.Index ?? 0) + ClientSize.Height / Math.Max(1, GetItemRect(0).Height) + 1);
+            top = GetItemRect(last).Bottom;
+        }
+        else if (Native.HeaderHeight(this) is int header) top = header;
+        if (top >= ClientSize.Height) return;
+        using var g = CreateGraphics();
+        using var brush = new SolidBrush(BackColor);
+        g.FillRectangle(brush, 0, Math.Max(top, 0), ClientSize.Width, ClientSize.Height - Math.Max(top, 0));
+    }
 }
 
 /// <summary>The two-line bar under a panel. Green when that side is active.</summary>

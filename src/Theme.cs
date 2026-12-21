@@ -198,7 +198,13 @@ static class Theme
     /// <summary>Lists: the style Windows 11's File Explorer uses in dark, which draws no lines down the empty part.</summary>
     static void DarkList(ListView list)
     {
-        try { SetWindowTheme(list.Handle, Dark ? "DarkMode_ItemsView" : "Explorer", null); }
+        try
+        {
+            SetWindowTheme(list.Handle, Dark ? "DarkMode_ItemsView" : "Explorer", null);
+            // The heading row past the last column is Windows' own drawing; its dark style keeps that part dark.
+            var header = Native.HeaderOf(list);
+            if (header != IntPtr.Zero) SetWindowTheme(header, Dark ? "DarkMode_ItemsView" : "Explorer", null);
+        }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
     }
 

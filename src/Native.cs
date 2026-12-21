@@ -44,7 +44,11 @@ static class Native
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     static extern int SetWindowTheme(IntPtr window, string app, string? ids);
 
-    public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, Theme.Dark ? (control is ListView ? "DarkMode_ItemsView" : "DarkMode_Explorer") : "Explorer", null);
+    public static void UseExplorerLook(Control control)
+    {
+        SetWindowTheme(control.Handle, Theme.Dark ? (control is ListView ? "DarkMode_ItemsView" : "DarkMode_Explorer") : "Explorer", null);
+        if (control is ListView list && HeaderOf(list) is var header && header != IntPtr.Zero) SetWindowTheme(header, Theme.Dark ? "DarkMode_ItemsView" : "Explorer", null);
+    }
 
     /// <summary>While a name is being edited, marks only its first part, so the ending is not typed over by accident.</summary>
     public static void MarkName(ListView list, int length)
@@ -92,6 +96,18 @@ static class Native
             return wrapped.ToBitmap();
         }
         finally { DestroyIcon(info.Icon); }
+    }
+
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect area);
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+
+    /// <summary>The column-heading row of a list, or null when it has none.</summary>
+    public static IntPtr HeaderOf(ListView list) => SendMessageW(list.Handle, 0x101F, IntPtr.Zero, IntPtr.Zero);
+
+    public static int? HeaderHeight(ListView list)
+    {
+        var header = HeaderOf(list);
+        return header != IntPtr.Zero && GetWindowRect(header, out var area) ? area.Bottom - area.Top : null;
     }
 
     /// <summary>Shows the small arrow on the column the list is sorted by.</summary>
