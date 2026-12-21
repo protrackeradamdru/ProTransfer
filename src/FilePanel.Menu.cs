@@ -106,16 +106,33 @@ sealed partial class FilePanel
 
     void SelectByPattern(bool add)
     {
-        if (TextWindow.Ask(this, scale, add ? "Select by Pattern" : "Unselect by Pattern",
-            "Names to match, such as *.mp3 or *.flac;*.mp3", lastPattern, add ? "Select" : "Unselect") is not string answer || answer.Trim().Length == 0) return;
-        lastPattern = answer.Trim();
-        var masks = lastPattern.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        if (!add)
+        {
+            if (TextWindow.Ask(this, scale, "Unselect by Pattern", "Names to match, such as *.mp3 or *.flac;*.mp3", lastPattern, "Unselect") is string answer && answer.Trim().Length > 0)
+            {
+                lastPattern = answer.Trim();
+                UnselectWhere(Matcher(lastPattern));
+            }
+            return;
+        }
+        // Stays open after Select, so what was picked can be sent on from the same window.
+        var choice = PatternWindow.Show(this, scale, lastPattern, canTransfer, pattern =>
+        {
+            lastPattern = pattern;
+            SelectWhere(Matcher(pattern), keep: true);
+            return Selected();
+        });
+        if (choice is bool now) TransferWanted?.Invoke(now);
+    }
+
+    /// <summary>Wildcards as in Windows: * for any run of letters, ? for one, several split by ; and "*.*" for everything.</summary>
+    static Func<Entry, bool> Matcher(string pattern)
+    {
+        var masks = pattern.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(m => new System.Text.RegularExpressions.Regex(m is "*.*" ? "" : "^" + System.Text.RegularExpressions.Regex.Escape(m).Replace(@"\*", ".*").Replace(@"\?", ".") + "$",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
             .ToList();
-        bool Matches(Entry e) => masks.Any(m => m.IsMatch(e.Name)); // "*.*" matches every name, as in Windows
-        if (add) SelectWhere(Matches, keep: true);
-        else UnselectWhere(Matches);
+        return e => masks.Any(m => m.IsMatch(e.Name));
     }
 
     /// <summary>Selects the entries that match; Parent Directory is never selected.</summary>

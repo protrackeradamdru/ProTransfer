@@ -219,3 +219,53 @@ static class Countdown
         return window.ShowDialog(owner.FindForm()) == DialogResult.OK;
     }
 }
+
+/// <summary>Select by Pattern: picks matching files, then offers Transfer and Add to Queue for them.</summary>
+static class PatternWindow
+{
+    /// <returns>True for Transfer, false for Add to Queue, null for Close.</returns>
+    public static bool? Show(Control owner, Func<int, int> scale, string pattern, bool canSend, Func<string, List<Entry>> select)
+    {
+        using var window = new Form
+        {
+            Text = "Select by Pattern",
+            Font = new Font("Segoe UI", 9),
+            Icon = Pictures.Window(),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+            ClientSize = new Size(scale(470), scale(150)),
+        };
+        var label = new Label { Text = "Names to match, such as *.mp3 or *.flac;*.mp3", AutoSize = true, Location = new Point(scale(12), scale(14)) };
+        var box = new TextBox { Text = pattern, Bounds = new Rectangle(scale(12), scale(36), scale(360), scale(23)) };
+        var pick = new Button { Text = "Select", Bounds = new Rectangle(scale(378), scale(35), scale(80), scale(25)) };
+        var picked = new Label { AutoSize = true, Location = new Point(scale(12), scale(72)), Font = new Font("Segoe UI", 9, FontStyle.Bold) };
+        var transfer = new Button { Text = "Transfer", Bounds = new Rectangle(scale(158), scale(110), scale(96), scale(27)), DialogResult = DialogResult.Yes, Enabled = false };
+        var queue = new Button { Text = "Add to Queue", Bounds = new Rectangle(scale(260), scale(110), scale(96), scale(27)), DialogResult = DialogResult.No, Enabled = false };
+        var close = new Button { Text = "Close", Bounds = new Rectangle(scale(362), scale(110), scale(96), scale(27)), DialogResult = DialogResult.Cancel };
+        window.Controls.AddRange([label, box, pick, picked, transfer, queue, close]);
+        window.AcceptButton = pick;
+        window.CancelButton = close;
+        pick.Click += (_, _) =>
+        {
+            if (box.Text.Trim().Length == 0) return;
+            var now = select(box.Text.Trim());
+            var files = now.Count(e => !e.IsFolder);
+            var folders = now.Count - files;
+            var parts = new List<string>();
+            if (files > 0) parts.Add($"{files} {(files == 1 ? "file" : "files")}, {Display.Size(now.Where(e => !e.IsFolder).Sum(e => e.Size))}");
+            if (folders > 0) parts.Add($"{folders} {(folders == 1 ? "folder" : "folders")}");
+            picked.Text = now.Count == 0 ? "Nothing selected" : "Selected: " + string.Join(" and ", parts);
+            transfer.Enabled = queue.Enabled = canSend && now.Count > 0;
+            if (transfer.Enabled)
+            {
+                window.AcceptButton = transfer; // Enter again sends them
+                transfer.Focus();
+            }
+        };
+        box.TextChanged += (_, _) => window.AcceptButton = pick;
+        return window.ShowDialog(owner.FindForm()) switch { DialogResult.Yes => true, DialogResult.No => false, _ => null };
+    }
+}
