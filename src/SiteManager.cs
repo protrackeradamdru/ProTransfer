@@ -339,7 +339,7 @@ sealed class SiteManager : Form
         var parent = (SiteGroup)parentNode.Tag!;
         var count = node.Tag is SiteGroup g ? g.CountSites() : 0;
         var question = count == 0 ? $"Delete {node.Text}?" : $"Delete {node.Text} and the {count} site{(count == 1 ? "" : "s")} in it?";
-        if (MessageBox.Show(this, question, "Delete", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        if (SettingsStore.Now.AskDeleteSite && MessageBox.Show(this, question, "Delete", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
         Action undo;
         if (node.Tag is Site site)
@@ -511,6 +511,7 @@ sealed class SiteManager : Form
     bool FinishEditing()
     {
         if (!HasChanges) return true;
+        if (!SettingsStore.Now.AskSaveSiteChanges) return Apply();
         switch (MessageBox.Show(this, $"Save the changes to {shown!.Name}?", "Site Manager", MessageBoxButtons.YesNoCancel))
         {
             case DialogResult.Yes: return Apply();

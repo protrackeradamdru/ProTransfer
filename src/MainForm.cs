@@ -218,7 +218,7 @@ sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (queue.IsRunning && e.CloseReason == CloseReason.UserClosing &&
+        if (queue.IsRunning && e.CloseReason == CloseReason.UserClosing && settings.Current.AskCloseWhileTransferring &&
             MessageBox.Show(this, "Files are still being transferred. Stop and close?", "ProTransfer", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             e.Cancel = true;
         else
@@ -563,7 +563,7 @@ sealed class MainForm : Form
 
     void ClearQueue()
     {
-        if (MessageBox.Show(this, "Take everything out of the queue?", "Clear", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button1) != DialogResult.Yes) return;
+        if (settings.Current.AskClearQueue && MessageBox.Show(this, "Take everything out of the queue?", "Clear", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button1) != DialogResult.Yes) return;
         queue.Remove([.. Enumerable.Range(0, queue.Count)]);
         queueList.SelectedIndices.Clear();
         queueList.UpdateNow();

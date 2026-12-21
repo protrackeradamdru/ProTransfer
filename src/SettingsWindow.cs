@@ -12,6 +12,11 @@ sealed class SettingsWindow : Form
     readonly NumericUpDown retryUploads = Number(0, 99), retryDownloads = Number(0, 99), stallSeconds = Number(5, 3600);
     readonly CheckBox restartStalled = new() { Text = "Start a transfer again when no data has moved for", AutoSize = true };
 
+    // Confirmations
+    readonly CheckBox askDelete = Tick("Deleting files and folders"), askClear = Tick("Clearing the queue"),
+        askClose = Tick("Closing ProTransfer while files are being sent"), askDeleteSite = Tick("Deleting a site in Site Manager"),
+        askSave = Tick("Leaving a site in Site Manager with unsaved changes");
+
     public AppSettings Result { get; private set; }
 
     public SettingsWindow(Func<int, int> scale, AppSettings now)
@@ -37,6 +42,7 @@ sealed class SettingsWindow : Form
         CancelButton = cancel;
 
         AddPage("Transfers", TransfersPage(now));
+        AddPage("Confirmations", ConfirmationsPage(now));
 
         pages.SelectedIndexChanged += (_, _) => Show(pages.SelectedIndex);
         pages.SelectedIndex = 0;
@@ -79,8 +85,28 @@ sealed class SettingsWindow : Form
         return page;
     }
 
+    Panel ConfirmationsPage(AppSettings now)
+    {
+        var page = new Panel();
+        var y = 0;
+        Heading(page, "Ask first before", ref y);
+        foreach (var (box, on) in new[] { (askDelete, now.AskDelete), (askClear, now.AskClearQueue), (askClose, now.AskCloseWhileTransferring), (askDeleteSite, now.AskDeleteSite), (askSave, now.AskSaveSiteChanges) })
+        {
+            box.Checked = on;
+            box.Location = new Point(S(4), y);
+            page.Controls.Add(box);
+            y += S(28);
+        }
+        return page;
+    }
+
     AppSettings Read(AppSettings now) => now with
     {
+        AskDelete = askDelete.Checked,
+        AskClearQueue = askClear.Checked,
+        AskCloseWhileTransferring = askClose.Checked,
+        AskDeleteSite = askDeleteSite.Checked,
+        AskSaveSiteChanges = askSave.Checked,
         RetryUploads = (int)retryUploads.Value,
         RetryDownloads = (int)retryDownloads.Value,
         StallSeconds = restartStalled.Checked ? (int)stallSeconds.Value : 0,
@@ -102,6 +128,8 @@ sealed class SettingsWindow : Form
         page.Controls.Add(new Label { Text = after, AutoSize = true, Location = new Point(box.Right + S(6), y + S(3)) });
         y += S(30);
     }
+
+    static CheckBox Tick(string text) => new() { Text = text, AutoSize = true };
 
     static NumericUpDown Number(int min, int max) => new() { Minimum = min, Maximum = max, TextAlign = HorizontalAlignment.Right };
 }

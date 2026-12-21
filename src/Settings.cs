@@ -12,6 +12,13 @@ sealed record AppSettings
 
     /// <summary>A transfer with no data for this many seconds is started again. 0 means never.</summary>
     public int StallSeconds { get; init; } = 60;
+
+    /// <summary>Which questions are asked first. Turned off, the thing is simply done.</summary>
+    public bool AskDelete { get; init; } = true;
+    public bool AskClearQueue { get; init; } = true;
+    public bool AskCloseWhileTransferring { get; init; } = true;
+    public bool AskDeleteSite { get; init; } = true;
+    public bool AskSaveSiteChanges { get; init; } = true;
 }
 
 /// <summary>Loads and saves settings.json in this user's local data folder.</summary>
@@ -21,7 +28,10 @@ sealed class SettingsStore(string? folder = null)
 
     readonly string file = Path.Combine(folder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProTransfer"), "settings.json");
 
-    public AppSettings Current { get; private set; } = new();
+    public AppSettings Current { get => Now; private set => Now = value; }
+
+    /// <summary>The settings in use, for the windows that ask questions.</summary>
+    public static AppSettings Now { get; private set; } = new();
 
     public void Load()
     {
