@@ -95,6 +95,7 @@ sealed partial class ServerSession
             while ((count = await file.ReadAsync(buffer, token)) > 0)
             {
                 await sending.WriteAsync(buffer.AsMemory(0, count), token);
+                await Speed.Take(count, token);
                 done += count;
                 progress(done);
             }
@@ -125,6 +126,7 @@ sealed partial class ServerSession
             while ((count = await fetching.ReadAsync(buffer, token)) > 0)
             {
                 await file.WriteAsync(buffer.AsMemory(0, count), token);
+                await Speed.Take(count, token);
                 done += count;
                 progress(done);
             }

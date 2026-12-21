@@ -64,6 +64,7 @@ sealed class MainForm : Form
 
         if (sites.Load() is string problem) log.Write(problem, LogKind.Problem);
         settings.Load();
+        Speed.Percent = settings.Current.SpeedPercent;
         var logColours = LogBox.CurrentColours();
         Theme.Changed += () =>
         {
@@ -734,6 +735,7 @@ sealed class MainForm : Form
             sites.Restore(backup.Root, backup.History);
             settings.Save(backup.Settings);
             queue.Settings = settings.Current;
+            Speed.Percent = settings.Current.SpeedPercent;
             UseLogFile();
             log.Write($"Restored {backup.Root.CountSites()} sites, their passwords and the settings from {Path.GetFileName(dialog.FileName)}", LogKind.Command);
         }

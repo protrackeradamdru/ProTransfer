@@ -40,6 +40,9 @@ sealed record AppSettings
 
     /// <summary>File and folder names that are never sent or fetched. Capital letters count.</summary>
     public string[] SkipList { get; init; } = [];
+
+    /// <summary>Speed limit as a share of the measured top speed, 10 to 100. 100 means no limit.</summary>
+    public int SpeedPercent { get; init; } = 100;
 }
 
 /// <summary>The skip list: names with * for any letters and ? for one letter. Capital letters count, so Sample and sample differ.</summary>

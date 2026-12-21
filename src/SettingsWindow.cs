@@ -10,6 +10,9 @@ sealed class SettingsWindow : Form
 
     // Transfers
     readonly NumericUpDown retryUploads = Number(0, 99), retryDownloads = Number(0, 99), stallSeconds = Number(5, 3600);
+    readonly TrackBar speed = new() { Minimum = 1, Maximum = 10, LargeChange = 1, SmallChange = 1, TickFrequency = 1, AutoSize = false };
+    readonly Label speedShown = new() { AutoSize = true };
+    readonly int speedBefore = Speed.Percent;
     readonly CheckBox restartStalled = new() { Text = "Start a transfer again when no data has moved for", AutoSize = true };
 
     // Confirmations
@@ -79,6 +82,7 @@ sealed class SettingsWindow : Form
         };
         pages.SelectedIndex = 0;
         accept.Click += (_, _) => Result = Read(now);
+        FormClosed += (_, _) => { if (DialogResult != DialogResult.OK) Speed.Percent = speedBefore; }; // Cancel puts the speed back
         Theme.Dress(this);
     }
 
@@ -115,6 +119,23 @@ sealed class SettingsWindow : Form
         restartStalled.Checked = now.StallSeconds > 0;
         stallSeconds.Value = now.StallSeconds > 0 ? Math.Clamp(now.StallSeconds, 5, 3600) : 60;
         stallSeconds.Enabled = restartStalled.Checked;
+
+        y += S(44);
+        Heading(page, "Speed limit", ref y);
+        speed.Bounds = new Rectangle(S(4), y, S(300), S(34));
+        speedShown.Location = new Point(speed.Right + S(10), y + S(6));
+        page.Controls.AddRange([speed, speedShown]);
+        y += S(40);
+        page.Controls.Add(new Label { Text = "A share of the top speed ProTransfer measures when a queue starts.", AutoSize = true, Location = new Point(S(4), y) });
+        speed.Value = Math.Clamp(now.SpeedPercent / 10, 1, 10);
+        void ShowSpeed()
+        {
+            var percent = speed.Value * 10;
+            speedShown.Text = percent >= 100 ? "100% (no limit)" : $"{percent}%";
+            Speed.Percent = percent; // takes effect straight away, even during a transfer
+        }
+        speed.ValueChanged += (_, _) => ShowSpeed();
+        ShowSpeed();
         return page;
     }
 
@@ -248,6 +269,7 @@ sealed class SettingsWindow : Form
         CheckFreeSpace = checkSpace.Checked,
         SaveLog = saveLog.Checked,
         SkipList = [.. skipNames.Items.Cast<string>()],
+        SpeedPercent = speed.Value * 10,
         Look = lookLight.Checked ? Look.Light : lookDark.Checked ? Look.Dark : Look.Windows,
         RetryUploads = (int)retryUploads.Value,
         RetryDownloads = (int)retryDownloads.Value,

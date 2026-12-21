@@ -301,6 +301,7 @@ sealed partial class ServerSession
             var count = await file.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, length - done)), token);
             if (count == 0) break;
             await remote.WriteAsync(buffer.AsMemory(0, count), token);
+            await Speed.Take(count, token);
             done += count;
             progress(done);
         }
@@ -323,6 +324,7 @@ sealed partial class ServerSession
             var count = await remote.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, length - done)), token);
             if (count == 0) break;
             await file.WriteAsync(buffer.AsMemory(0, count), token);
+            await Speed.Take(count, token);
             done += count;
             progress(done);
         }

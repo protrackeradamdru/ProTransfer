@@ -6,7 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.cs" />
-    <Compile Include="../../src/ServerSession.cs" /><Compile Include="../../src/ServerSession.Files.cs" /><Compile Include="../../src/ServerSession.Changes.cs" /><Compile Include="../../src/TransferQueue.cs" /><Compile Include="../../src/TransferQueue.Parts.cs" /><Compile Include="../../src/ServerSession.Parts.cs" /><Compile Include="../../src/ServerSession.Sftp.cs" /><Compile Include="../../src/Folders.cs" /><Compile Include="../../src/Site.cs" /><Compile Include="../../src/Settings.cs" />
+    <Compile Include="../../src/ServerSession.cs" /><Compile Include="../../src/ServerSession.Files.cs" /><Compile Include="../../src/ServerSession.Changes.cs" /><Compile Include="../../src/TransferQueue.cs" /><Compile Include="../../src/TransferQueue.Parts.cs" /><Compile Include="../../src/ServerSession.Parts.cs" /><Compile Include="../../src/ServerSession.Sftp.cs" /><Compile Include="../../src/Folders.cs" /><Compile Include="../../src/Site.cs" /><Compile Include="../../src/Settings.cs" /><Compile Include="../../src/Speed.cs" />
     <Reference Include="../../lib/*.dll" />
   </ItemGroup>
 </Project>

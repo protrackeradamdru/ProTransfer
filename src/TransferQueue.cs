@@ -231,6 +231,7 @@ sealed partial class TransferQueue
 
     public Task Start(bool retryFailed)
     {
+        ProTransfer.Speed.Reset();
         CancellationTokenSource mine;
         lock (items)
         {
