@@ -339,6 +339,8 @@ sealed class MainForm : Form
             (left.ListHasFocus ? right : left).FocusList();
             return true;
         }
+        // The menu's keys (Delete, Insert, F2 and the rest) are caught here, before the list itself can use them up.
+        if (left.ListHasFocus && left.RunShortcut(keyData) || right.ListHasFocus && right.RunShortcut(keyData)) return true;
         return base.ProcessCmdKey(ref msg, keyData);
     }
 

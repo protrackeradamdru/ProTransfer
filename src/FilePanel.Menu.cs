@@ -78,7 +78,7 @@ sealed partial class FilePanel
     }
 
     /// <summary>Only called while the list has the keyboard, so typing in the path box or a name is never mistaken for a command.</summary>
-    bool RunShortcut(Keys keys)
+    public bool RunShortcut(Keys keys)
     {
         if (list.LabelEdit || !shortcuts.TryGetValue(keys, out var command)) return false;
         if (command.Ready()) command.Run();
