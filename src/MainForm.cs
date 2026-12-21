@@ -760,7 +760,7 @@ sealed class MainForm : Form
         Add("Queue", Item("Start", StartQueue), Item("Pause", PauseQueue), new ToolStripSeparator(), WhenFinishedMenu(), new ToolStripSeparator(),
             Item("Save Queue...", SaveQueueAs), Item("Load Queue...", LoadQueueFrom), Item("Restore Queue...", OpenRestoreQueue));
         Add("Directory", Item("Parent Directory", () => active.GoUp()), Item("Refresh", () => active.Reload(), Keys.F5));
-        Add("Help");
+        Add("Help", Item("ProTransfer Help", () => HelpWindow.Open(this, S), Keys.F1));
         var about = new ToolStripMenuItem("About");
         about.Click += (_, _) => AboutWindow.Show(this, S);
         menu.Items.Add(about);
