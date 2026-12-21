@@ -431,6 +431,16 @@ async Task Retry(string work)
     await Collector.Uploads(Folders.Read(source).Entries.Where(e => e.Name == "cut three.bin").ToList(), source, remote, known, queue.Add, Log, default);
     await queue.Start();
     Check("with retries off it is left as failed", queue.Count == 1 && queue.At(0)!.State == ItemState.Failed);
+
+    // retry just that one by hand: it went through the second time
+    File.Copy(Path.Combine(source, "fine.bin"), Path.Combine(source, "cut four.bin"));
+    await Collector.Uploads(Folders.Read(source).Entries.Where(e => e.Name == "cut four.bin").ToList(), source, remote, known, queue.Add, Log, default);
+    await queue.Start(retryFailed: false);
+    Check("a second failed file left alone", queue.Count == 2 && queue.At(1)!.State == ItemState.Failed);
+    Check("retry selected puts back only that one", queue.Retry([0]) == 1 && queue.At(1)!.State == ItemState.Failed);
+    await queue.Start(retryFailed: false);
+    var nowThere = (await session.List(remote, default)).Entries.Select(e => e.Name).ToHashSet();
+    Check("and it arrived, the other still failed", nowThere.Contains("cut three.bin") && !nowThere.Contains("cut four.bin") && queue.Count == 1);
 }
 
 // Freezes the server part way through a download with the given command, and expects the transfer to be started again.

@@ -181,6 +181,29 @@ sealed partial class TransferQueue
         }
     }
 
+    /// <summary>Puts failed items back to be tried again. Returns how many there were.</summary>
+    public int Retry(IReadOnlyCollection<int> places)
+    {
+        lock (items)
+        {
+            var count = 0;
+            foreach (var place in places.Where(p => p >= 0 && p < items.Count))
+            {
+                var item = items[place];
+                if (item.State != ItemState.Failed) continue;
+                (item.State, item.Failing, item.Retries, item.Problem) = (ItemState.Waiting, false, 0, "");
+                if (running != null)
+                {
+                    weightLeft += Weight(item);
+                    sizeLeft += item.Size;
+                }
+                count++;
+            }
+            Changed();
+            return count;
+        }
+    }
+
     /// <summary>The places of the items that failed.</summary>
     public List<int> FailedPlaces()
     {
@@ -200,18 +223,21 @@ sealed partial class TransferQueue
 
     // ---- running ----
 
-    /// <summary>Starts, or does nothing when already running. Files that failed before get another go.</summary>
-    public Task Start()
+    /// <summary>Starts, or does nothing when already running. Files that failed before get another go, unless told otherwise.</summary>
+    public Task Start() => Start(retryFailed: true);
+
+    public Task Start(bool retryFailed)
     {
         CancellationTokenSource mine;
         lock (items)
         {
             if (running != null) return Task.CompletedTask;
-            foreach (var item in items) (item.State, item.Failing, item.Retries) = (ItemState.Waiting, false, 0);
+            foreach (var item in items)
+                if (retryFailed || item.State != ItemState.Failed) (item.State, item.Failing, item.Retries) = (ItemState.Waiting, false, 0);
             if (items.Count == 0) return Task.CompletedTask;
             weightDone = sizeDone = 0;
-            weightLeft = items.Sum(Weight);
-            sizeLeft = items.Sum(i => i.Size);
+            weightLeft = items.Where(i => i.State != ItemState.Failed).Sum(Weight);
+            sizeLeft = items.Where(i => i.State != ItemState.Failed).Sum(i => i.Size);
             several = false;
             (speed, speedBytes, arrivedBytes) = (0, 0, 0);
             speedClock.Restart();

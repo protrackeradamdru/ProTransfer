@@ -516,7 +516,9 @@ sealed class MainForm : Form
         var move = Sub("Move", Item("To the Top", () => MoveQueue(TransferQueue.Place.Top)), Item("Up", () => MoveQueue(TransferQueue.Place.Up)),
             Item("Down", () => MoveQueue(TransferQueue.Place.Down)), Item("To the Bottom", () => MoveQueue(TransferQueue.Place.Bottom)));
         var clearFailed = Item("Clear All Failed", () => { queue.Remove(queue.FailedPlaces()); queueList.SelectedIndices.Clear(); queueList.UpdateNow(); });
-        var failed = Sub("Failed", clearFailed);
+        var retrySelected = Item("Retry Selected", () => RetryFailed(queueList.Chosen()), Keys.Control | Keys.R);
+        var retryAll = Item("Retry All Failed", () => RetryFailed(queue.FailedPlaces()), Keys.Control | Keys.Alt | Keys.R);
+        var failed = Sub("Failed", retrySelected, retryAll, new ToolStripSeparator(), clearFailed);
         var clear = Item("Clear", ClearQueue);
         menu.Items.AddRange([start, new ToolStripSeparator(), advanced, new ToolStripSeparator(), delete, move, failed, new ToolStripSeparator(),
             Item("Restore...", OpenRestoreQueue, Keys.F11), Item("Load...", LoadQueueFrom, Keys.Control | Keys.L), Item("Save As...", SaveQueueAs, Keys.Control | Keys.S),
@@ -527,7 +529,8 @@ sealed class MainForm : Form
             start.Enabled = queue.Count > 0 && !queue.IsRunning;
             advanced.Enabled = openSource.Enabled = openTarget.Enabled = openBoth.Enabled = queueList.Chosen().Count == 1;
             delete.Enabled = move.Enabled = chosen;
-            failed.Enabled = clearFailed.Enabled = queue.FailedPlaces().Count > 0;
+            failed.Enabled = clearFailed.Enabled = retryAll.Enabled = queue.FailedPlaces().Count > 0;
+            retrySelected.Enabled = queueList.Chosen().Any(p => queue.At(p)?.State == ItemState.Failed);
             clear.Enabled = queue.Count > 0;
         }
         menu.Opening += (_, _) => Refresh();
@@ -542,6 +545,13 @@ sealed class MainForm : Form
             return item;
         }
         static ToolStripMenuItem Sub(string name, params ToolStripItem[] items) => new(name, null, items);
+    }
+
+    void RetryFailed(IReadOnlyCollection<int> places)
+    {
+        if (queue.Retry(places) == 0) return;
+        queueList.UpdateNow();
+        if (!queue.IsRunning) _ = queue.Start(retryFailed: false); // only these, not every failed file
     }
 
     void MoveQueue(TransferQueue.Place where)
