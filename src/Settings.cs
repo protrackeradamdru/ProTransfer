@@ -5,6 +5,8 @@ namespace ProTransfer;
 
 enum StartFolder { Desktop, LastUsed, Chosen }
 
+enum Look { Windows, Light, Dark }
+
 /// <summary>The program's own settings, as chosen in the Settings window. Each site keeps its own server settings.</summary>
 sealed record AppSettings
 {

@@ -4,7 +4,6 @@ using Microsoft.Win32;
 
 namespace ProTransfer;
 
-enum Look { Windows, Light, Dark }
 
 /// <summary>
 /// ProTransfer's colours, light and dark, and the code that puts them on every window.
