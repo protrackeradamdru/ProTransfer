@@ -26,6 +26,7 @@ static class TextWindow
         box.TextChanged += (_, _) => accept.Enabled = box.Text.Trim().Length > 0;
         accept.Enabled = text.Length > 0;
         window.Shown += (_, _) => box.SelectAll();
+        Theme.Dress(window);
         return window.ShowDialog(owner.FindForm()) == DialogResult.OK ? box.Text.Trim() : null;
     }
 }
@@ -76,6 +77,7 @@ static class ServerProperties
         window.Controls.AddRange([accept, cancel]);
         window.AcceptButton = accept;
         window.CancelButton = cancel;
+        Theme.Dress(window);
         return window.ShowDialog(owner.FindForm()) == DialogResult.OK && Mode() != start ? Mode() : null;
     }
 }
@@ -98,7 +100,7 @@ static class RestoreQueueWindow
             MinimumSize = new Size(scale(500), scale(260)),
         };
         int S(int n) => scale(n);
-        Label Heading(string text) => new() { Text = text, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 9, FontStyle.Bold), BorderStyle = BorderStyle.FixedSingle, BackColor = Color.FromArgb(220, 230, 242) };
+        Label Heading(string text) => new() { Text = text, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 9, FontStyle.Bold), BorderStyle = BorderStyle.FixedSingle, Tag = "band" };
         var listHead = Heading("Queue List");
         var previewHead = Heading("Preview");
         var queues = new ListBox { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle };
@@ -179,6 +181,7 @@ static class RestoreQueueWindow
         deleteAll.Click += (_, _) => { if (paths.Count > 0 && Shell.Recycle(window, paths)) Fill(); };
 
         Fill();
+        Theme.Dress(window);
         window.ShowDialog(owner);
     }
 }
@@ -216,6 +219,7 @@ static class Countdown
             else Show();
         };
         timer.Start();
+        Theme.Dress(window);
         return window.ShowDialog(owner.FindForm()) == DialogResult.OK;
     }
 }
@@ -266,6 +270,7 @@ static class PatternWindow
             }
         };
         box.TextChanged += (_, _) => window.AcceptButton = pick;
+        Theme.Dress(window);
         return window.ShowDialog(owner.FindForm()) switch { DialogResult.Yes => true, DialogResult.No => false, _ => null };
     }
 }
@@ -306,6 +311,149 @@ static class BackupPasswordWindow
         window.Controls.AddRange([intro, first, againLabel, again, ok, cancel]);
         window.AcceptButton = ok;
         window.CancelButton = cancel;
+        Theme.Dress(window);
         return window.ShowDialog(owner.FindForm()) == DialogResult.OK ? first.Text : null;
+    }
+}
+
+/// <summary>A yes/no question in ProTransfer's own colours (Windows' own message box cannot go dark).</summary>
+static class Ask
+{
+    public static DialogResult Show(Control owner, string text, string title) =>
+        Show(owner, text, title, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1);
+
+    public static DialogResult Show(Control owner, string text, string title, MessageBoxButtons buttons) =>
+        Show(owner, text, title, buttons, MessageBoxIcon.None, MessageBoxDefaultButton.Button1);
+
+    public static DialogResult Show(Control owner, string text, string title, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton chosen)
+    {
+        var form = owner.FindForm() ?? owner;
+        int S(int n) => (int)Math.Round(n * form.DeviceDpi / 96.0);
+        using var window = new Form
+        {
+            Text = title,
+            Font = new Font("Segoe UI", 9),
+            Icon = Pictures.Window(),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+        };
+        var answers = buttons switch
+        {
+            MessageBoxButtons.YesNo => new[] { ("Yes", DialogResult.Yes), ("No", DialogResult.No) },
+            MessageBoxButtons.YesNoCancel => [("Yes", DialogResult.Yes), ("No", DialogResult.No), ("Cancel", DialogResult.Cancel)],
+            MessageBoxButtons.OKCancel => [("OK", DialogResult.OK), ("Cancel", DialogResult.Cancel)],
+            _ => [("OK", DialogResult.OK)],
+        };
+        var width = S(420);
+        var room = TextRenderer.MeasureText(text, window.Font, new Size(width - S(40), 0), TextFormatFlags.WordBreak);
+        var label = new Label { Text = text, Bounds = new Rectangle(S(20), S(20), width - S(40), room.Height + S(4)), UseMnemonic = false };
+        var band = new Panel { Dock = DockStyle.Bottom, Height = S(52), Tag = "band" };
+        window.ClientSize = new Size(width, label.Bottom + S(20) + band.Height);
+        var right = width - S(14);
+        var made = new List<Button>();
+        foreach (var (name, result) in answers.Reverse())
+        {
+            var button = new Button { Text = name, DialogResult = result, Size = new Size(S(88), S(28)) };
+            right -= button.Width;
+            button.Location = new Point(right, S(12));
+            right -= S(8);
+            band.Controls.Add(button);
+            made.Insert(0, button);
+        }
+        window.Controls.AddRange([label, band]);
+        var pick = chosen switch { MessageBoxDefaultButton.Button2 => 1, MessageBoxDefaultButton.Button3 => 2, _ => 0 };
+        window.AcceptButton = made[Math.Min(pick, made.Count - 1)];
+        window.CancelButton = made.Last();
+        window.Shown += (_, _) => made[Math.Min(pick, made.Count - 1)].Focus();
+        Theme.Dress(window);
+        return window.ShowDialog(form);
+    }
+}
+
+/// <summary>
+/// A question with a heading, a few lines, an optional tick box and a row of answer buttons, in ProTransfer's colours.
+/// Used where Windows' own task dialog was, since that cannot go dark.
+/// </summary>
+static class ChoiceWindow
+{
+    /// <returns>The button pressed (-1 for none, as when the window was closed) and whether the box was ticked.</returns>
+    public static (int Button, bool Ticked) Show(IWin32Window owner, string heading, string text, string[] buttons, int chosen,
+        string? tick = null, bool[]? enabled = null, string? more = null, string showMore = "Show more")
+    {
+        var form = owner as Form ?? (owner as Control)?.FindForm();
+        var dpi = form?.DeviceDpi ?? 96;
+        int S(int n) => (int)Math.Round(n * dpi / 96.0);
+        using var window = new Form
+        {
+            Text = "ProTransfer",
+            Font = new Font("Segoe UI", 9),
+            Icon = Pictures.Window(),
+            StartPosition = form != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = form == null,
+            TopMost = form == null,
+        };
+        var width = S(480);
+        var inner = width - S(44);
+        var y = S(18);
+        var title = new Label { Text = heading, Font = new Font("Segoe UI", 12), Tag = "heading", UseMnemonic = false, AutoSize = false };
+        title.Bounds = new Rectangle(S(22), y, inner, TextRenderer.MeasureText(heading, title.Font, new Size(inner, 0), TextFormatFlags.WordBreak).Height + S(2));
+        y = title.Bottom + S(10);
+        var body = new Label { Text = text, UseMnemonic = false };
+        body.Bounds = new Rectangle(S(22), y, inner, TextRenderer.MeasureText(text, window.Font, new Size(inner, 0), TextFormatFlags.WordBreak).Height + S(4));
+        y = body.Bottom + S(10);
+        window.Controls.AddRange([title, body]);
+
+        Label? extra = null;
+        if (more != null)
+        {
+            var toggle = new LinkLabel { Text = showMore, AutoSize = true, Location = new Point(S(22), y), LinkColor = Theme.Blue, ActiveLinkColor = Theme.Blue, Tag = "keep" };
+            extra = new Label { Text = more, UseMnemonic = false, Font = new Font("Consolas", 9), Visible = false, Tag = "heading" };
+            extra.Bounds = new Rectangle(S(22), y + S(24), inner, TextRenderer.MeasureText(more, extra.Font, new Size(inner, 0), TextFormatFlags.WordBreak).Height + S(4));
+            window.Controls.AddRange([toggle, extra]);
+            y += S(26);
+            toggle.LinkClicked += (_, _) =>
+            {
+                extra.Visible = !extra.Visible;
+                window.ClientSize = new Size(window.ClientSize.Width, window.ClientSize.Height + (extra.Visible ? extra.Height : -extra.Height));
+                foreach (Control c in window.Controls) if (c.Top >= y && c != extra && c.Parent == window && c is not Panel) c.Top += extra.Visible ? extra.Height : -extra.Height;
+            };
+        }
+
+        CheckBox? box = null;
+        if (tick != null)
+        {
+            box = new CheckBox { Text = tick, AutoSize = true, Location = new Point(S(22), y + S(2)) };
+            window.Controls.Add(box);
+            y += S(30);
+        }
+
+        var band = new Panel { Dock = DockStyle.Bottom, Height = S(54), Tag = "band" };
+        window.ClientSize = new Size(width, y + S(8) + band.Height);
+        var made = new List<Button>();
+        var right = width - S(14);
+        for (var i = buttons.Length - 1; i >= 0; i--)
+        {
+            var size = TextRenderer.MeasureText(buttons[i], window.Font);
+            var button = new Button { Text = buttons[i], Size = new Size(Math.Max(S(88), size.Width + S(24)), S(30)), Tag = i, Enabled = enabled?[i] ?? true };
+            right -= button.Width;
+            button.Location = new Point(right, S(12));
+            right -= S(8);
+            var index = i;
+            button.Click += (_, _) => { window.Tag = index; window.DialogResult = DialogResult.OK; };
+            band.Controls.Add(button);
+            made.Insert(0, button);
+        }
+        window.Controls.Add(band);
+        window.AcceptButton = made[chosen];
+        window.Shown += (_, _) => made[chosen].Focus();
+        Theme.Dress(window);
+        var result = form != null ? window.ShowDialog(form) : window.ShowDialog();
+        return (result == DialogResult.OK && window.Tag is int picked ? picked : -1, box?.Checked ?? false);
     }
 }

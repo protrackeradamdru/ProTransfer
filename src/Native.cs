@@ -44,7 +44,7 @@ static class Native
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     static extern int SetWindowTheme(IntPtr window, string app, string? ids);
 
-    public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, "Explorer", null);
+    public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, Theme.Dark ? "DarkMode_Explorer" : "Explorer", null);
 
     /// <summary>While a name is being edited, marks only its first part, so the ending is not typed over by accident.</summary>
     public static void MarkName(ListView list, int length)
@@ -97,6 +97,8 @@ static class Native
     /// <summary>Shows the small arrow on the column the list is sorted by.</summary>
     public static void ShowSortArrow(ListView list, int column, bool descending)
     {
+        list.Tag = (column, descending); // for headings drawn by the theme
+        list.Invalidate();
         const int getHeader = 0x101F, getItem = 0x120B, setItem = 0x120C;
         const int up = 0x400, down = 0x200;
         const uint format = 0x4;

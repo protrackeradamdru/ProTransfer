@@ -5,9 +5,9 @@ namespace ProTransfer;
 /// <summary>ProTransfer's own button pictures, drawn in code on a 32 x 32 grid.</summary>
 static class Pictures
 {
-    static readonly Color Blue = Color.FromArgb(38, 110, 190);
-    static readonly Color Green = Color.FromArgb(76, 160, 40);
-    static readonly Color Grey = Color.FromArgb(95, 105, 115);
+    static readonly Color Blue = Theme.Blue;
+    static readonly Color Green = Theme.Green;
+    static readonly Color Grey = Color.FromArgb(122, 132, 148); // reads on both light and dark
     static readonly Color Red = Color.FromArgb(205, 45, 45);
     static readonly Color Amber = Color.FromArgb(232, 160, 30);
 
@@ -197,8 +197,11 @@ static class Pictures
         return padded;
     }
 
+    /// <summary>The program's own icon (from the artwork), for every window's title bar.</summary>
     public static Icon Window()
     {
+        using var stream = typeof(Pictures).Assembly.GetManifestResourceStream("ProTransfer.ico");
+        if (stream != null) return new Icon(stream);
         using var bitmap = Transfer(32);
         return Icon.FromHandle(bitmap.GetHicon());
     }

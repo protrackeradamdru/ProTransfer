@@ -3,36 +3,82 @@ namespace ProTransfer;
 /// <summary>Flat white bars with a light blue highlight.</summary>
 sealed class FlatRenderer : ToolStripProfessionalRenderer
 {
+    /// <summary>Colours read from the theme each time, so a change of look shows at once.</summary>
     sealed class Colours : ProfessionalColorTable
     {
-        static readonly Color Light = Color.FromArgb(229, 243, 255), Mid = Color.FromArgb(204, 232, 255), Edge = Color.FromArgb(153, 209, 255);
-        public override Color ToolStripGradientBegin => Color.White;
-        public override Color ToolStripGradientMiddle => Color.White;
-        public override Color ToolStripGradientEnd => Color.White;
-        public override Color MenuStripGradientBegin => Color.White;
-        public override Color MenuStripGradientEnd => Color.White;
-        public override Color ButtonSelectedGradientBegin => Light;
-        public override Color ButtonSelectedGradientMiddle => Light;
-        public override Color ButtonSelectedGradientEnd => Light;
-        public override Color ButtonPressedGradientBegin => Mid;
-        public override Color ButtonPressedGradientMiddle => Mid;
-        public override Color ButtonPressedGradientEnd => Mid;
-        public override Color ButtonCheckedGradientBegin => Mid;
-        public override Color ButtonCheckedGradientMiddle => Mid;
-        public override Color ButtonCheckedGradientEnd => Mid;
-        public override Color ButtonSelectedBorder => Edge;
-        public override Color MenuItemBorder => Edge;
-        public override Color MenuItemSelected => Light;
-        public override Color MenuItemSelectedGradientBegin => Light;
-        public override Color MenuItemSelectedGradientEnd => Light;
-        public override Color MenuItemPressedGradientBegin => Mid;
-        public override Color MenuItemPressedGradientEnd => Mid;
+        public Colours() => UseSystemColors = false;
+        public override Color ToolStripGradientBegin => Theme.Window;
+        public override Color ToolStripGradientMiddle => Theme.Window;
+        public override Color ToolStripGradientEnd => Theme.Window;
+        public override Color MenuStripGradientBegin => Theme.MenuBar;
+        public override Color MenuStripGradientEnd => Theme.MenuBar;
+        public override Color ToolStripDropDownBackground => Theme.Field;
+        public override Color ImageMarginGradientBegin => Theme.Field;
+        public override Color ImageMarginGradientMiddle => Theme.Field;
+        public override Color ImageMarginGradientEnd => Theme.Field;
+        public override Color MenuBorder => Theme.Border;
+        public override Color SeparatorDark => Theme.Border;
+        public override Color SeparatorLight => Theme.Border;
+        public override Color ButtonSelectedGradientBegin => Theme.Hover;
+        public override Color ButtonSelectedGradientMiddle => Theme.Hover;
+        public override Color ButtonSelectedGradientEnd => Theme.Hover;
+        public override Color ButtonSelectedHighlight => Theme.Hover;
+        public override Color ButtonPressedGradientBegin => Theme.Pressed;
+        public override Color ButtonPressedGradientMiddle => Theme.Pressed;
+        public override Color ButtonPressedGradientEnd => Theme.Pressed;
+        public override Color ButtonCheckedGradientBegin => Theme.Pressed;
+        public override Color ButtonCheckedGradientMiddle => Theme.Pressed;
+        public override Color ButtonCheckedGradientEnd => Theme.Pressed;
+        public override Color ButtonSelectedBorder => Theme.Hover;
+        public override Color ButtonPressedBorder => Theme.Pressed;
+        public override Color MenuItemBorder => Theme.Hover;
+        public override Color MenuItemSelected => Theme.Hover;
+        public override Color MenuItemSelectedGradientBegin => Theme.MenuHover;
+        public override Color MenuItemSelectedGradientEnd => Theme.MenuHover;
+        public override Color MenuItemPressedGradientBegin => Theme.MenuHover;
+        public override Color MenuItemPressedGradientEnd => Theme.MenuHover;
+        public override Color CheckBackground => Theme.Pressed;
+        public override Color CheckSelectedBackground => Theme.Pressed;
+        public override Color CheckPressedBackground => Theme.Pressed;
     }
 
     public FlatRenderer() : base(new Colours()) => RoundedEdges = false;
+
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
     {
-        if (e.ToolStrip is ToolStripDropDown) base.OnRenderToolStripBorder(e);
+        if (e.ToolStrip is ToolStripDropDown) using (var edge = new Pen(Theme.Border)) e.Graphics.DrawRectangle(edge, 0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+    }
+
+    /// <summary>Items on the dark menu bar get light text; a highlighted item in a drop-down list uses the hover colour of its own list.</summary>
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+    {
+        if (e.Item.Owner is MenuStrip || !e.Item.Selected || !e.Item.Enabled) { base.OnRenderMenuItemBackground(e); return; }
+        using var back = new SolidBrush(Theme.Hover);
+        e.Graphics.FillRectangle(back, 2, 0, e.Item.Width - 4, e.Item.Height);
+    }
+
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+    {
+        e.TextColor = !e.Item.Enabled ? (e.Item.Owner is MenuStrip ? Color.FromArgb(110, 116, 128) : Theme.Muted)
+            : e.Item.Owner is MenuStrip ? Theme.MenuText
+            : e.Item.ForeColor == Color.Gray ? Theme.Muted : Theme.Text;
+        base.OnRenderItemText(e);
+    }
+
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+    {
+        e.ArrowColor = e.Item?.Owner is MenuStrip ? Theme.MenuText : Theme.Muted;
+        base.OnRenderArrow(e);
+    }
+
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+    {
+        var box = new Rectangle(e.ImageRectangle.Left - 1, e.ImageRectangle.Top - 1, e.ImageRectangle.Width + 2, e.ImageRectangle.Height + 2);
+        using (var back = new SolidBrush(Theme.Pressed)) e.Graphics.FillRectangle(back, box);
+        using var tick = new Pen(Theme.Text, 1.6f);
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        var (x, y, w, h) = (box.Left, box.Top, box.Width, box.Height);
+        e.Graphics.DrawLines(tick, [new PointF(x + w * 0.25f, y + h * 0.52f), new PointF(x + w * 0.43f, y + h * 0.7f), new PointF(x + w * 0.76f, y + h * 0.32f)]);
     }
 }
 
@@ -57,7 +103,7 @@ sealed class QueueList : SmoothList
             var item = queue.At(e.ItemIndex); // it may have finished a moment ago
             e.Item = new ListViewItem([item?.Source ?? "", item?.Target ?? "", item is { IsFolder: false } ? Display.Size(item.Size) : "", item?.Remark ?? ""], item is { Upload: false } ? 1 : 0)
             {
-                ForeColor = item?.State == ItemState.Failed ? Color.FromArgb(220, 0, 0) : Color.Black,
+                ForeColor = item?.State == ItemState.Failed ? Theme.Failed : Theme.Text,
             };
         };
         ClientSizeChanged += (_, _) =>
@@ -136,7 +182,6 @@ class SmoothList : ListView
 /// <summary>The two-line bar under a panel. Green when that side is active.</summary>
 sealed class TotalsBar : Control
 {
-    static readonly Color ActiveColour = Color.FromArgb(200, 238, 80);
     string totals = "", site = "";
     bool active;
 
@@ -145,6 +190,7 @@ sealed class TotalsBar : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         Dock = DockStyle.Fill;
         Margin = Padding.Empty;
+        Theme.Changed += Invalidate;
     }
 
     public bool Active { get => active; set { active = value; Invalidate(); } }
@@ -152,12 +198,13 @@ sealed class TotalsBar : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        e.Graphics.Clear(active ? ActiveColour : Color.FromArgb(240, 240, 240));
-        e.Graphics.DrawLine(SystemPens.ControlDark, 0, 0, Width, 0);
+        e.Graphics.Clear(active ? Theme.Green : Theme.Surface);
+        using (var edge = new Pen(active ? Theme.Green : Theme.Border)) e.Graphics.DrawLine(edge, 0, 0, Width, 0);
         var half = Height / 2;
+        var ink = active ? Color.White : Theme.Text;
         const TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-        TextRenderer.DrawText(e.Graphics, totals, Font, new Rectangle(0, 1, Width, half), Color.Black, flags);
-        TextRenderer.DrawText(e.Graphics, site, Font, new Rectangle(0, half, Width, half), Color.Black, flags);
+        TextRenderer.DrawText(e.Graphics, totals, Font, new Rectangle(0, 1, Width, half), ink, flags);
+        TextRenderer.DrawText(e.Graphics, site, Font, new Rectangle(0, half, Width, half), active ? Color.FromArgb(225, 255, 235) : Theme.Muted, flags);
     }
 }
 
@@ -169,7 +216,7 @@ sealed class LogBox : RichTextBox
     public LogBox()
     {
         ReadOnly = true;
-        BackColor = Color.White;
+        BackColor = Theme.Window;
         BorderStyle = BorderStyle.None;
         Dock = DockStyle.Fill;
         WordWrap = false;
@@ -216,6 +263,43 @@ sealed class LogBox : RichTextBox
         beat.Tick += (_, _) => Draw();
         beat.Start();
     }
+
+    static Color Colour(LogKind kind) => kind switch
+    {
+        LogKind.Reply => Theme.LogReply,
+        LogKind.Finished => Theme.LogFinished,
+        LogKind.Problem => Theme.LogProblem,
+        _ => Theme.LogText,
+    };
+
+    /// <summary>
+    /// After a change of look, swaps the old colours for the new ones in the text already shown.
+    /// Each kind of line has its own colour in each look, so the swap can be done in the colour table alone.
+    /// </summary>
+    public void Recolour(Dictionary<LogKind, Color> before)
+    {
+        BackColor = Theme.Window;
+        if (TextLength == 0) return;
+        var rtf = Rtf ?? "";
+        var start = rtf.IndexOf(@"{\colortbl", StringComparison.Ordinal);
+        if (start < 0) return;
+        var end = rtf.IndexOf('}', start);
+        var table = rtf[start..end];
+        foreach (var kind in Enum.GetValues<LogKind>())
+        {
+            var (old, now) = (before[kind], Colour(kind));
+            table = table.Replace($"\\red{old.R}\\green{old.G}\\blue{old.B};", $"\\red{now.R}\\green{now.G}\\blue{now.B};");
+        }
+        var (markStart, markLength) = (SelectionStart, SelectionLength);
+        var scroll = Native.GetScroll(this);
+        Native.HoldDrawing(this, true);
+        Rtf = rtf[..start] + table + rtf[end..];
+        Select(markStart, markLength);
+        Native.SetScroll(this, scroll);
+        Native.HoldDrawing(this, false);
+    }
+
+    public static Dictionary<LogKind, Color> CurrentColours() => Enum.GetValues<LogKind>().ToDictionary(k => k, Colour);
 
     /// <summary>Starts with everything another log box holds.</summary>
     public void CopyFrom(LogBox other)
@@ -279,13 +363,7 @@ sealed class LogBox : RichTextBox
             var to = from;
             while (to < lines.Count && lines[to].Kind == lines[from].Kind) to++;
             Select(TextLength, 0);
-            SelectionColor = lines[from].Kind switch
-            {
-                LogKind.Reply => Color.FromArgb(0, 128, 0),
-                LogKind.Finished => Color.FromArgb(128, 0, 0),
-                LogKind.Problem => Color.FromArgb(220, 0, 0),
-                _ => Color.Black,
-            };
+            SelectionColor = Colour(lines[from].Kind);
             AppendText((TextLength > 0 ? "\n" : "") + string.Join('\n', lines.Skip(from).Take(to - from).Select(l => l.Text)));
             from = to;
         }
@@ -328,7 +406,7 @@ sealed class BottomBar : TableLayoutPanel
     {
         Dock = DockStyle.Bottom;
         Height = scale(24);
-        BackColor = Color.FromArgb(240, 240, 240);
+        Tag = "band";
         RowCount = 1;
         RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Add(status, 0);
@@ -361,14 +439,21 @@ sealed class BottomBar : TableLayoutPanel
             Invalidate();
         }
 
-        public TransferBar() => SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        public TransferBar()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Theme.Changed += Invalidate;
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(Color.White);
-            using (var fill = new SolidBrush(Color.FromArgb(150, 190, 60)))
-                e.Graphics.FillRectangle(fill, 1, 1, (int)((Width - 2) * share), Height - 2);
-            TextRenderer.DrawText(e.Graphics, text, Font, ClientRectangle, Color.Black, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            e.Graphics.DrawRectangle(SystemPens.ControlDark, 0, 0, Width - 1, Height - 1);
+            e.Graphics.Clear(Theme.Field);
+            var done = (int)((Width - 2) * share);
+            if (done > 0)
+                using (var fill = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(1, 1, Math.Max(2, Width - 2), Height - 2), Theme.Green, Theme.Blue, System.Drawing.Drawing2D.LinearGradientMode.Horizontal))
+                    e.Graphics.FillRectangle(fill, 1, 1, done, Height - 2);
+            TextRenderer.DrawText(e.Graphics, text, Font, Rectangle.Inflate(ClientRectangle, -4, 0), done > Width / 3 ? Color.White : Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            using var edge = new Pen(Theme.Border);
+            e.Graphics.DrawRectangle(edge, 0, 0, Width - 1, Height - 1);
         }
     }
 }

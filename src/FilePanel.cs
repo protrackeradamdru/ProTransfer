@@ -47,7 +47,6 @@ sealed partial class FilePanel : TableLayoutPanel
         this.log = log;
         Dock = DockStyle.Fill;
         Margin = Padding.Empty;
-        BackColor = Color.White;
 
         icons = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(scale(16), scale(18)) };
         AddIcon("parent", Pictures.ParentFolder(scale(16)));

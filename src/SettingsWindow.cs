@@ -4,7 +4,7 @@ namespace ProTransfer;
 sealed class SettingsWindow : Form
 {
     readonly Func<int, int> S;
-    readonly ListBox pages = new() { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle };
+    readonly ListBox pages = new() { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle, DrawMode = DrawMode.OwnerDrawFixed };
     readonly Panel holder = new();
     readonly List<(string Name, Panel Page)> all = [];
 
@@ -27,6 +27,10 @@ sealed class SettingsWindow : Form
     // Log
     readonly CheckBox saveLog = Tick("Save the log to a file, one file a day, kept for 7 days");
 
+    // Look
+    readonly RadioButton lookWindows = new() { Text = "Same as Windows", AutoSize = true }, lookLight = new() { Text = "Light", AutoSize = true },
+        lookDark = new() { Text = "Dark", AutoSize = true };
+
     public AppSettings Result { get; private set; }
 
     public SettingsWindow(Func<int, int> scale, AppSettings now)
@@ -43,6 +47,7 @@ sealed class SettingsWindow : Form
         ShowInTaskbar = false;
         ClientSize = new Size(S(620), S(400));
 
+        pages.ItemHeight = S(22);
         pages.Bounds = new Rectangle(S(10), S(10), S(150), S(340));
         holder.Bounds = new Rectangle(S(172), S(10), S(438), S(340));
         var accept = new Button { Text = "OK", Bounds = new Rectangle(S(430), S(362), S(85), S(27)), DialogResult = DialogResult.OK };
@@ -51,14 +56,24 @@ sealed class SettingsWindow : Form
         AcceptButton = accept;
         CancelButton = cancel;
 
+        AddPage("Look", LookPage(now));
         AddPage("Transfers", TransfersPage(now));
         AddPage("Confirmations", ConfirmationsPage(now));
         AddPage("Folders", FoldersPage(now));
         AddPage("Log", LogPage(now));
 
-        pages.SelectedIndexChanged += (_, _) => Show(pages.SelectedIndex);
+        pages.SelectedIndexChanged += (_, _) => { Show(pages.SelectedIndex); pages.Invalidate(); };
+        pages.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0) return;
+            var chosen = e.Index == pages.SelectedIndex;
+            using (var back = new SolidBrush(chosen ? Theme.Hover : Theme.Field)) e.Graphics.FillRectangle(back, e.Bounds);
+            if (chosen) using (var mark = new SolidBrush(Theme.Blue)) e.Graphics.FillRectangle(mark, e.Bounds.Left, e.Bounds.Top, 3, e.Bounds.Height);
+            TextRenderer.DrawText(e.Graphics, pages.Items[e.Index].ToString(), Font, new Rectangle(e.Bounds.Left + 10, e.Bounds.Top, e.Bounds.Width - 10, e.Bounds.Height), Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        };
         pages.SelectedIndex = 0;
         accept.Click += (_, _) => Result = Read(now);
+        Theme.Dress(this);
     }
 
     void AddPage(string name, Panel page)
@@ -130,6 +145,21 @@ sealed class SettingsWindow : Form
         return page;
     }
 
+    Panel LookPage(AppSettings now)
+    {
+        var page = new Panel();
+        var y = 0;
+        Heading(page, "Colours", ref y);
+        foreach (var radio in new[] { lookWindows, lookLight, lookDark })
+        {
+            radio.Location = new Point(S(4), y);
+            page.Controls.Add(radio);
+            y += S(28);
+        }
+        (now.Look switch { Look.Light => lookLight, Look.Dark => lookDark, _ => lookWindows }).Checked = true;
+        return page;
+    }
+
     Panel LogPage(AppSettings now)
     {
         var page = new Panel();
@@ -174,6 +204,7 @@ sealed class SettingsWindow : Form
         ChosenFolder = chosenFolder.Text.Trim(),
         CheckFreeSpace = checkSpace.Checked,
         SaveLog = saveLog.Checked,
+        Look = lookLight.Checked ? Look.Light : lookDark.Checked ? Look.Dark : Look.Windows,
         RetryUploads = (int)retryUploads.Value,
         RetryDownloads = (int)retryDownloads.Value,
         StallSeconds = restartStalled.Checked ? (int)stallSeconds.Value : 0,
@@ -183,7 +214,7 @@ sealed class SettingsWindow : Form
 
     void Heading(Panel page, string text, ref int y)
     {
-        page.Controls.Add(new Label { Text = text, AutoSize = true, Font = new Font(Font, FontStyle.Bold), ForeColor = Color.FromArgb(0, 70, 140), Location = new Point(0, y) });
+        page.Controls.Add(new Label { Text = text, AutoSize = true, Font = new Font(Font, FontStyle.Bold), Tag = "heading", Location = new Point(0, y) });
         y += S(26);
     }
 

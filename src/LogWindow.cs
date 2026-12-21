@@ -8,7 +8,6 @@ sealed class LogWindow : Form
         Text = "Log";
         Icon = Pictures.Window();
         Font = new Font("Segoe UI", 9);
-        BackColor = Color.White;
         StartPosition = FormStartPosition.Manual; // the owner places it
         ClientSize = new Size(scale(900), scale(560));
         MinimumSize = new Size(scale(300), scale(200));
@@ -17,6 +16,11 @@ sealed class LogWindow : Form
 
         var box = new LogBox();
         Controls.Add(box);
+        Theme.Dress(this);
+        var colours = LogBox.CurrentColours();
+        void Recolour() { box.Recolour(colours); colours = LogBox.CurrentColours(); }
+        Theme.Changed += Recolour;
+        FormClosed += (_, _) => Theme.Changed -= Recolour;
         Load += (_, _) =>
         {
             box.CopyFrom(source);

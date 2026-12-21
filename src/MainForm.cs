@@ -14,7 +14,6 @@ sealed class MainForm : Form
         Text = "ProTransfer";
         Icon = Pictures.Window();
         Font = new Font("Segoe UI", 9);
-        BackColor = Color.White;
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(S(1370), S(740));
         MinimumSize = new Size(S(800), S(500));
@@ -59,11 +58,21 @@ sealed class MainForm : Form
         Controls.Add(rows);
         Controls.Add(bar = new BottomBar(S));
         Controls.Add(menu);
+        Controls.Add(new Theme.Stripe { Height = Math.Max(3, S(3)) }); // the copper bars, above the menu
         MainMenuStrip = menu;
         Activate(left);
 
         if (sites.Load() is string problem) log.Write(problem, LogKind.Problem);
         settings.Load();
+        var logColours = LogBox.CurrentColours();
+        Theme.Changed += () =>
+        {
+            log.Recolour(logColours);
+            logColours = LogBox.CurrentColours();
+        };
+        Theme.Dress(this);
+        Theme.Use(settings.Current.Look);
+        logColours = LogBox.CurrentColours();
         queue.Settings = settings.Current;
         UseLogFile();
         beat.Tick += (_, _) => Beat();
@@ -284,7 +293,7 @@ sealed class MainForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (queue.IsRunning && e.CloseReason == CloseReason.UserClosing && settings.Current.AskCloseWhileTransferring &&
-            MessageBox.Show(this, "Files are still being transferred. Stop and close?", "ProTransfer", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            Ask.Show(this, "Files are still being transferred. Stop and close?", "ProTransfer", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             e.Cancel = true;
         else
         {
@@ -457,11 +466,9 @@ sealed class MainForm : Form
             Dock = DockStyle.Fill,
             Orientation = direction,
             SplitterWidth = S(4),
-            BackColor = Color.FromArgb(225, 225, 225),
             TabStop = false,
             Margin = Padding.Empty,
         };
-        split.Panel1.BackColor = split.Panel2.BackColor = Color.White;
         split.Panel1.Controls.Add(first);
         split.Panel2.Controls.Add(second);
         return split;
@@ -643,7 +650,7 @@ sealed class MainForm : Form
 
     void ClearQueue()
     {
-        if (settings.Current.AskClearQueue && MessageBox.Show(this, "Take everything out of the queue?", "Clear", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button1) != DialogResult.Yes) return;
+        if (settings.Current.AskClearQueue && Ask.Show(this, "Take everything out of the queue?", "Clear", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button1) != DialogResult.Yes) return;
         queue.Remove([.. Enumerable.Range(0, queue.Count)]);
         queueList.SelectedIndices.Clear();
         queueList.UpdateNow();
@@ -720,7 +727,7 @@ sealed class MainForm : Form
             catch (InvalidDataException e) when (e.Message.StartsWith("The backup password is wrong")) { log.Write(e.Message, LogKind.Problem); } // ask again
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { log.Write($"{Path.GetFileName(dialog.FileName)} could not be restored: {e.Message}", LogKind.Problem); return; }
         }
-        if (MessageBox.Show(this, $"Replace your site list, Quick Connect history and settings with the {backup.Root.CountSites()} sites and settings in this backup?",
+        if (Ask.Show(this, $"Replace your site list, Quick Connect history and settings with the {backup.Root.CountSites()} sites and settings in this backup?",
             "Restore", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button1) != DialogResult.Yes) return;
         try
         {
@@ -741,6 +748,7 @@ sealed class MainForm : Form
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"The settings could not be saved: {e.Message}", LogKind.Problem); return; }
         queue.Settings = settings.Current;
         UseLogFile();
+        Theme.Use(settings.Current.Look);
     }
 
     MenuStrip MakeMenu()

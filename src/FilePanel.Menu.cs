@@ -248,7 +248,7 @@ sealed partial class FilePanel
         var question = serverSide
             ? $"Delete {Describe(chosen)} from the server?\n\nThis cannot be undone."
             : $"Move {Describe(chosen)} to the Recycle Bin?";
-        if (SettingsStore.Now.AskDelete && MessageBox.Show(FindForm(), question, "Delete", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button1) != DialogResult.Yes) return;
+        if (SettingsStore.Now.AskDelete && Ask.Show(this, question, "Delete", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button1) != DialogResult.Yes) return;
         if (!serverSide)
         {
             ChangeHere(() => Shell.Recycle(FindForm()!, chosen.Select(e => e.FullPath)));

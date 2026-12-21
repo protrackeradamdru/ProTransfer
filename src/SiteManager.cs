@@ -29,6 +29,7 @@ sealed class SiteManager : Form
     {
         this.store = store;
         this.scale = scale;
+        Theme.Dress(this);
         Text = "Site Manager";
         Font = new Font("Segoe UI", 9);
         Icon = Pictures.Window();
@@ -115,15 +116,15 @@ sealed class SiteManager : Form
         var title = new Label
         {
             Text = "Site List", Dock = DockStyle.Top, Height = S(28), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(S(5), 0, 0, 0),
-            Font = new Font(Font, FontStyle.Bold), BackColor = Color.FromArgb(205, 222, 235),
+            Font = new Font(Font, FontStyle.Bold), Tag = "band",
         };
-        var searchRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = S(31), ColumnCount = 2, BackColor = Color.White };
+        var searchRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = S(31), ColumnCount = 2 };
         searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(27)));
         searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         searchRow.Controls.Add(new PictureBox { Image = Pictures.Magnifier(S(16)), Size = new Size(S(18), S(18)), Margin = new Padding(S(5), S(5), 0, 0) }, 0, 0);
         searchRow.Controls.Add(search, 1, 0);
 
-        var side = new Panel { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Margin = new Padding(0, 0, S(6), S(3)) };
+        var side = new Panel { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 0, S(6), S(3)) };
         side.Controls.Add(tree);
         side.Controls.Add(searchRow);
         side.Controls.Add(title);
@@ -207,7 +208,7 @@ sealed class SiteManager : Form
     }
 
     void Heading(TableLayoutPanel table, string text) =>
-        Wide(table, new Label { Text = text, Height = S(25), Font = new Font(Font, FontStyle.Bold), ForeColor = Color.FromArgb(20, 30, 130), TextAlign = ContentAlignment.BottomLeft });
+        Wide(table, new Label { Text = text, Height = S(25), Font = new Font(Font, FontStyle.Bold), Tag = "heading", TextAlign = ContentAlignment.BottomLeft });
 
     int NextRow(TableLayoutPanel table, bool fill)
     {
@@ -339,7 +340,7 @@ sealed class SiteManager : Form
         var parent = (SiteGroup)parentNode.Tag!;
         var count = node.Tag is SiteGroup g ? g.CountSites() : 0;
         var question = count == 0 ? $"Delete {node.Text}?" : $"Delete {node.Text} and the {count} site{(count == 1 ? "" : "s")} in it?";
-        if (SettingsStore.Now.AskDeleteSite && MessageBox.Show(this, question, "Delete", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        if (SettingsStore.Now.AskDeleteSite && Ask.Show(this, question, "Delete", MessageBoxButtons.YesNo, MessageBoxIcon.None, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
         Action undo;
         if (node.Tag is Site site)
@@ -512,7 +513,7 @@ sealed class SiteManager : Form
     {
         if (!HasChanges) return true;
         if (!SettingsStore.Now.AskSaveSiteChanges) return Apply();
-        switch (MessageBox.Show(this, $"Save the changes to {shown!.Name}?", "Site Manager", MessageBoxButtons.YesNoCancel))
+        switch (Ask.Show(this, $"Save the changes to {shown!.Name}?", "Site Manager", MessageBoxButtons.YesNoCancel))
         {
             case DialogResult.Yes: return Apply();
             case DialogResult.No: ShowSelected(); return true;
@@ -525,7 +526,7 @@ sealed class SiteManager : Form
         try { store.Save(); return true; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, $"The site list could not be saved.\n\n{e.Message}", "Site Manager");
+            Ask.Show(this, $"The site list could not be saved.\n\n{e.Message}", "Site Manager");
             return false;
         }
     }

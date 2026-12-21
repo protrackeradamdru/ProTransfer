@@ -20,6 +20,7 @@ sealed class QuickConnect : Form
     {
         this.sites = sites;
         Text = "Quick Connect";
+        Theme.Dress(this);
         Font = new Font("Segoe UI", 9);
         Icon = Pictures.Window();
         StartPosition = FormStartPosition.CenterParent;
@@ -178,28 +179,18 @@ static class CertificateWindow
 {
     public static CertificateAnswer Ask(IWin32Window owner, CertificateQuestion question)
     {
-        var always = new TaskDialogButton("Trust it and remember");
-        var once = new TaskDialogButton("Trust it this time");
-        var refuse = new TaskDialogButton("Do not connect");
-        var page = new TaskDialogPage
-        {
-            Caption = "ProTransfer",
-            Heading = question.Changed ? $"This server's {(question.HostKey ? "identity key" : "certificate")} has changed" : "Do you trust this server?",
-            Text = question.HostKey
-                ? (question.Changed
-                    ? "It is not the one you trusted before. That is normal if the server was rebuilt. If not, do not connect."
-                    : "ProTransfer has not met this server before. That is normal the first time you connect.")
-                    + $"\n\nServer: {question.Address}\nKey type: {question.Owner}"
-                : (question.Changed
-                    ? "It is not the one you trusted before. That is normal if the server was rebuilt or its certificate was renewed. If not, do not connect."
-                    : "Windows cannot confirm who runs it. That is normal for your own server.")
-                    + $"\n\nServer: {question.Address}\nCertificate name: {question.Owner}\nGood until: {question.Expires:dd/MM/yyyy}",
-            Expander = new TaskDialogExpander(string.Join(' ', question.Fingerprint.Chunk(4).Select(c => new string(c)))) { CollapsedButtonText = "Show fingerprint", ExpandedButtonText = "Hide fingerprint" },
-            Buttons = { always, once, refuse },
-            DefaultButton = question.Changed ? refuse : always,
-            AllowCancel = true,
-        };
-        var answer = TaskDialog.ShowDialog(owner, page);
-        return answer == always ? CertificateAnswer.TrustAlways : answer == once ? CertificateAnswer.TrustOnce : CertificateAnswer.Refuse;
+        var heading = question.Changed ? $"This server's {(question.HostKey ? "identity key" : "certificate")} has changed" : "Do you trust this server?";
+        var text = question.HostKey
+            ? (question.Changed
+                ? "It is not the one you trusted before. That is normal if the server was rebuilt. If not, do not connect."
+                : "ProTransfer has not met this server before. That is normal the first time you connect.")
+                + $"\n\nServer: {question.Address}\nKey type: {question.Owner}"
+            : (question.Changed
+                ? "It is not the one you trusted before. That is normal if the server was rebuilt or its certificate was renewed. If not, do not connect."
+                : "Windows cannot confirm who runs it. That is normal for your own server.")
+                + $"\n\nServer: {question.Address}\nCertificate name: {question.Owner}\nGood until: {question.Expires:dd/MM/yyyy}";
+        var (button, _) = ChoiceWindow.Show(owner, heading, text, ["Trust it and remember", "Trust it this time", "Do not connect"], question.Changed ? 2 : 0,
+            more: string.Join(' ', question.Fingerprint.Chunk(4).Select(c => new string(c))), showMore: "Show fingerprint");
+        return button switch { 0 => CertificateAnswer.TrustAlways, 1 => CertificateAnswer.TrustOnce, _ => CertificateAnswer.Refuse };
     }
 }
