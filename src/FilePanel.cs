@@ -31,6 +31,8 @@ sealed partial class FilePanel : TableLayoutPanel
     public event Action<Site>? Connected;
     /// <summary>The selected files are to be moved across. True starts straight away, false only queues them.</summary>
     public event Action<bool>? TransferWanted;
+    /// <summary>A file on the server to fetch and open on this PC.</summary>
+    public event Action<Entry>? ViewWanted;
     public event Action? StartWanted, PauseWanted;
     /// <summary>The folder, the side or the connection has changed.</summary>
     public event Action? StateChanged;

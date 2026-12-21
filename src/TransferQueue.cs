@@ -30,6 +30,8 @@ sealed class QueueItem
     /// <summary>When it goes in parts over several connections at once: the parts, and the date to give it at the end.</summary>
     public List<Part>? Parts;
     public DateTime? KeepDate;
+    /// <summary>Called with the file's path once it has arrived, as for a file to open.</summary>
+    public Action<string>? WhenDone;
     /// <summary>A part failed, so no more are started, and the file fails once the others have stopped.</summary>
     public bool Failing;
     /// <summary>Parts are gathered under this name, so a file that is not finished can never pass for a whole one.</summary>
@@ -95,11 +97,15 @@ sealed partial class TransferQueue
     public int Count { get { lock (items) return items.Count; } }
     public QueueItem? At(int index) { lock (items) return index >= 0 && index < items.Count ? items[index] : null; }
 
-    public void Add(IReadOnlyCollection<QueueItem> more)
+    public void Add(IReadOnlyCollection<QueueItem> more) => Add(more, first: false);
+
+    /// <param name="first">Ahead of everything still waiting, as for a file to be opened straight away.</param>
+    public void Add(IReadOnlyCollection<QueueItem> more, bool first)
     {
         lock (items)
         {
-            items.AddRange(more);
+            if (first) items.InsertRange(Math.Max(0, items.FindLastIndex(i => i.State == ItemState.Working) + 1), more);
+            else items.AddRange(more);
             weightLeft += more.Sum(Weight);
             sizeLeft += more.Sum(i => i.Size);
             Changed();
@@ -306,6 +312,7 @@ sealed partial class TransferQueue
                     if (outcome == Outcome.Moved) Interlocked.Increment(ref shift.Moved);
                     if (outcome == Outcome.Skipped) Interlocked.Increment(ref shift.Skipped);
                     if (outcome is Outcome.Moved or Outcome.Skipped) Finish(item, ItemState.Waiting);
+                    if (outcome == Outcome.Moved) item.WhenDone?.Invoke(item.LocalPath);
                     drops = 0;
                 }
                 catch (ServerException e) when (e.Lost)

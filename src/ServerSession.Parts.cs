@@ -144,6 +144,7 @@ sealed partial class ServerSession
         var broken = false;
         client.Config.ReadTimeout = 10000;
         try { await stream.CloseAsync(token); }
+        catch (FtpCommandException e) when (e.CompletionCode is ['2' or '4', ..]) { } // the usual answers: done, or cut off
         catch (Exception e) when (e is not OperationCanceledException) { broken = true; }
         finally { client.Config.ReadTimeout = Patience; }
         if (!broken)

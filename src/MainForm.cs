@@ -9,6 +9,7 @@ sealed class MainForm : Form
 
     public MainForm()
     {
+        _ = Task.Run(TidyViewFolder);
         Text = "ProTransfer";
         Icon = Pictures.Window();
         Font = new Font("Segoe UI", 9);
@@ -30,6 +31,7 @@ sealed class MainForm : Form
             panel.ConnectMenuOpening += items => FillConnectMenu(items, panel);
             panel.Connected += site => HasConnected(panel, site, log);
             panel.TransferWanted += startNow => Transfer(panel, startNow);
+            panel.ViewWanted += entry => View(panel, entry);
             panel.StartWanted += StartQueue;
             panel.PauseWanted += PauseQueue;
             panel.StateChanged += UpdateTransferButtons;
@@ -157,6 +159,46 @@ sealed class MainForm : Form
             collecting = null;
         }
         if (startWhenCollected) StartQueue(); // in case the queue ran dry while the last folder was being read
+    }
+
+    /// <summary>Where files fetched only to be looked at go. Each gets a folder of its own, so names never clash.</summary>
+    static readonly string viewFolder = Path.Combine(Path.GetTempPath(), "ProTransfer", "Open");
+
+    /// <summary>Fetches a server file to this PC, ahead of the rest of the queue, and opens it with whatever Windows uses for it.</summary>
+    void View(FilePanel panel, Entry entry)
+    {
+        if (panel.Session is not ServerSession server) return;
+        var folder = Path.Combine(viewFolder, Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(folder);
+        var item = new QueueItem
+        {
+            Upload = false,
+            RemotePath = entry.FullPath,
+            LocalPath = Path.Combine(folder, Collector.SafeName(entry.Name)),
+            Site = server.SiteForMore,
+            BaseFolder = folder,
+            Size = entry.Size,
+            WhenDone = path => BeginInvoke(() =>
+            {
+                try { Shell.Open(path); }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { log.Write($"{entry.Name}: {e.Message}", LogKind.Problem); }
+            }),
+        };
+        queue.Add([item], first: true);
+        StartQueue();
+    }
+
+    /// <summary>Clears out files fetched for a look more than a day ago.</summary>
+    static void TidyViewFolder()
+    {
+        try
+        {
+            foreach (var old in new DirectoryInfo(viewFolder).GetDirectories())
+                if (old.CreationTimeUtc < DateTime.UtcNow.AddDays(-1))
+                    try { old.Delete(true); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // still open in something
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     void StartQueue() => _ = queue.Start();

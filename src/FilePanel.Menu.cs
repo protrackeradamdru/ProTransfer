@@ -34,7 +34,7 @@ sealed partial class FilePanel
             Add("Explorer Menu...", Keys.None, ShowExplorerMenu, Some);
             Line();
         }
-        Add("Open", Keys.Control | Keys.O, OpenSelected, () => Some() && (!serverSide || Selected()[0].IsFolder));
+        Add("Open", Keys.Control | Keys.O, OpenSelected, Some);
         Add("Move", Keys.Control | Keys.M, MoveSelected, Some);
         Add("Delete", Keys.Delete, DeleteSelected, Some);
         Add("Rename", Keys.F2, StartRename, Some);
@@ -128,6 +128,11 @@ sealed partial class FilePanel
     {
         var first = Selected()[0];
         if (first.IsFolder) { Open(first.FullPath); return; }
+        if (serverSide)
+        {
+            ViewWanted?.Invoke(first); // fetched to a folder for passing looks, then opened
+            return;
+        }
         try { Shell.Open(first.FullPath); }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { log.Write($"[{side}] {first.Name}: {e.Message}", LogKind.Problem); }
     }
