@@ -193,7 +193,8 @@ sealed partial class FilePanel : TableLayoutPanel
         play!.Enabled = canStart;
         transfer!.Enabled = canTransfer;
         var usable = !serverSide || session != null;
-        pathBox.Enabled = up!.Enabled = refresh!.Enabled = usable;
+        // The path box stays enabled: a greyed-out one cannot go dark. Typing in it does nothing until connected.
+        up!.Enabled = refresh!.Enabled = usable;
         if (!serverSide) return;
         disconnect!.Enabled = session != null;
         stop!.Enabled = working != null || queueRunning;

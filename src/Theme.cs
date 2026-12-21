@@ -97,8 +97,8 @@ static class Theme
                 list.BackColor = Window;
                 list.ForeColor = Text;
                 DrawHeaders(list);
-                if (list.IsHandleCreated) DarkScrollBars(list);
-                else list.HandleCreated += (_, _) => DarkScrollBars(list);
+                if (list.IsHandleCreated) DarkList(list);
+                else list.HandleCreated += (_, _) => DarkList(list);
                 list.Invalidate();
                 break;
             case TreeView tree:
@@ -109,15 +109,15 @@ static class Theme
                 else tree.HandleCreated += (_, _) => DarkScrollBars(tree);
                 break;
             case RichTextBox or TextBox or ComboBox or NumericUpDown or ListBox:
-                if (control is ComboBox combo) combo.FlatStyle = Dark ? FlatStyle.Flat : FlatStyle.Standard;
+                if (control is ComboBox combo) combo.FlatStyle = FlatStyle.Standard; // Windows' own dark box (below) needs the standard style
                 if (control is LogBox) control.BackColor = Window; // its text keeps a colour per line; Recolour swaps those
                 else
                 {
                     control.BackColor = Field;
                     control.ForeColor = Text;
                 }
-                if (control.IsHandleCreated) DarkScrollBars(control);
-                else control.HandleCreated += (_, _) => DarkScrollBars(control);
+                if (control.IsHandleCreated) DarkBox(control);
+                else control.HandleCreated += (_, _) => DarkBox(control);
                 break;
             case System.Windows.Forms.Button button:
                 if (Dark)
@@ -180,6 +180,25 @@ static class Theme
     static void DarkScrollBars(Control control)
     {
         try { SetWindowTheme(control.Handle, Dark ? "DarkMode_Explorer" : "Explorer", null); }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+    }
+
+    /// <summary>Text boxes, drop-down boxes and the like: Windows' own dark style for them (as in its file dialogs), edges included.</summary>
+    static void DarkBox(Control control)
+    {
+        try
+        {
+            if (control is ComboBox or TextBox or NumericUpDown) SetWindowTheme(control.Handle, Dark ? "DarkMode_CFD" : null, null);
+            else SetWindowTheme(control.Handle, Dark ? "DarkMode_Explorer" : "Explorer", null);
+            if (control is NumericUpDown number) foreach (Control part in number.Controls) SetWindowTheme(part.Handle, Dark ? "DarkMode_CFD" : null, null);
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+    }
+
+    /// <summary>Lists: the style Windows 11's File Explorer uses in dark, which draws no lines down the empty part.</summary>
+    static void DarkList(ListView list)
+    {
+        try { SetWindowTheme(list.Handle, Dark ? "DarkMode_ItemsView" : "Explorer", null); }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
     }
 

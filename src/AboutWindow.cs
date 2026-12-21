@@ -30,7 +30,7 @@ static class AboutWindow
             if (banner != null) g.DrawImage(banner, top.ClientRectangle);
             else g.Clear(Color.FromArgb(10, 12, 20));
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            using var big = new Font("Segoe UI Light", 30);
+            using var big = new Font("Segoe UI", 30, FontStyle.Bold);
             using var small = new Font("Segoe UI", 10);
             using var white = new SolidBrush(Color.White);
             using var grey = new SolidBrush(Color.FromArgb(185, 192, 205));

@@ -44,7 +44,7 @@ static class Native
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     static extern int SetWindowTheme(IntPtr window, string app, string? ids);
 
-    public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, Theme.Dark ? "DarkMode_Explorer" : "Explorer", null);
+    public static void UseExplorerLook(Control control) => SetWindowTheme(control.Handle, Theme.Dark ? (control is ListView ? "DarkMode_ItemsView" : "DarkMode_Explorer") : "Explorer", null);
 
     /// <summary>While a name is being edited, marks only its first part, so the ending is not typed over by accident.</summary>
     public static void MarkName(ListView list, int length)
